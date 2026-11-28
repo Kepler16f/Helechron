@@ -158,6 +158,34 @@ private final class ZhiyunAVPlayerViewController: AVPlayerViewController {
           result(nil)
         }
 
+      case "shareFiles":
+        if let args = call.arguments as? [String: Any],
+           let paths = args["paths"] as? [String], !paths.isEmpty {
+          let subject = (args["subject"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          let text = (args["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          let ok = self?.shareFilesNative(paths: paths, subject: subject, text: text, controller: controller) ?? false
+          result(ok)
+        } else {
+          result(false)
+        }
+
+      case "checkSavedFileExists":
+        if let args = call.arguments as? [String: Any],
+           let filePath = args["filePath"] as? String {
+          result(self?.checkSavedFileExistsNative(filePath: filePath))
+        } else {
+          result(false)
+        }
+
+      case "copySavedFileToCache":
+        if let args = call.arguments as? [String: Any],
+           let filePath = args["filePath"] as? String,
+           let destPath = args["destPath"] as? String {
+          result(self?.copySavedFileToCacheNative(filePath: filePath, destPath: destPath) ?? false)
+        } else {
+          result(false)
+        }
+
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -243,6 +271,121 @@ private final class ZhiyunAVPlayerViewController: AVPlayerViewController {
     } catch {
       return nil
     }
+  }
+
+  private func resolveBookmarkedFileAccess(filePath: String) -> (url: URL, scopedDir: URL?)? {
+    let rawUrl: URL
+    if filePath.hasPrefix("file://"), let parsed = URL(string: filePath) {
+      rawUrl = parsed
+    } else {
+      rawUrl = URL(fileURLWithPath: filePath)
+    }
+    if FileManager.default.fileExists(atPath: rawUrl.path) {
+      return (rawUrl, nil)
+    }
+    let parentDir = rawUrl.deletingLastPathComponent().path
+    let key = "pickedDirBookmark_\(parentDir)"
+    if let bookmark = UserDefaults.standard.data(forKey: key) {
+      var stale = false
+      if let dirUrl = try? URL(resolvingBookmarkData: bookmark, options: [], relativeTo: nil, bookmarkDataIsStale: &stale) {
+        return (dirUrl.appendingPathComponent(rawUrl.lastPathComponent), dirUrl)
+      }
+    }
+    return nil
+  }
+
+  private func checkSavedFileExistsNative(filePath: String) -> Bool? {
+    let trimmed = filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return false }
+    if FileManager.default.fileExists(atPath: trimmed) {
+      let attrs = try? FileManager.default.attributesOfItem(atPath: trimmed)
+      let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+      return size > 0
+    }
+    if let resolved = resolveBookmarkedFileAccess(filePath: trimmed), let scoped = resolved.scopedDir {
+      let started = scoped.startAccessingSecurityScopedResource()
+      defer {
+        if started { scoped.stopAccessingSecurityScopedResource() }
+      }
+      if FileManager.default.fileExists(atPath: resolved.url.path) {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: resolved.url.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        return size > 0
+      }
+      return false
+    }
+    let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.path ?? ""
+    let supportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path ?? ""
+    let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.path ?? ""
+    let inSandbox = (!docsDir.isEmpty && trimmed.hasPrefix(docsDir)) ||
+      (!supportDir.isEmpty && trimmed.hasPrefix(supportDir)) ||
+      (!cacheDir.isEmpty && trimmed.hasPrefix(cacheDir))
+    return inSandbox ? false : nil
+  }
+
+  private func copySavedFileToCacheNative(filePath: String, destPath: String) -> Bool {
+    if filePath.isEmpty || destPath.isEmpty { return false }
+    let dstUrl = URL(fileURLWithPath: destPath)
+    let parent = dstUrl.deletingLastPathComponent()
+    try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+
+    let srcInfo = resolveBookmarkedFileAccess(filePath: filePath)
+    let srcUrl = srcInfo?.url ?? URL(fileURLWithPath: filePath)
+    let started = srcInfo?.scopedDir?.startAccessingSecurityScopedResource() ?? false
+    defer {
+      if started { srcInfo?.scopedDir?.stopAccessingSecurityScopedResource() }
+    }
+    guard FileManager.default.fileExists(atPath: srcUrl.path) else {
+      return false
+    }
+    do {
+      if srcUrl.standardizedFileURL == dstUrl.standardizedFileURL {
+        return true
+      }
+      if FileManager.default.fileExists(atPath: dstUrl.path) {
+        try FileManager.default.removeItem(at: dstUrl)
+      }
+      try FileManager.default.copyItem(at: srcUrl, to: dstUrl)
+      return FileManager.default.fileExists(atPath: dstUrl.path)
+    } catch {
+      return false
+    }
+  }
+
+  private func shareFilesNative(paths: [String], subject: String, text: String, controller: UIViewController) -> Bool {
+    var fileUrls: [URL] = []
+    for raw in paths {
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty { continue }
+      let url = trimmed.hasPrefix("file://") ? (URL(string: trimmed) ?? URL(fileURLWithPath: trimmed)) : URL(fileURLWithPath: trimmed)
+      if FileManager.default.fileExists(atPath: url.path) {
+        fileUrls.append(url)
+      }
+    }
+    guard !fileUrls.isEmpty else { return false }
+
+    var activityItems: [Any] = fileUrls
+    if !text.isEmpty {
+      activityItems.append(text)
+    }
+
+    DispatchQueue.main.async {
+      var presenter: UIViewController = controller
+      while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+        presenter = presented
+      }
+      let activityVC = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+      if !subject.isEmpty {
+        activityVC.setValue(subject, forKey: "subject")
+      }
+      if let pop = activityVC.popoverPresentationController {
+        pop.sourceView = presenter.view
+        pop.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 1, height: 1)
+        pop.permittedArrowDirections = []
+      }
+      presenter.present(activityVC, animated: true)
+    }
+    return true
   }
 
   private func openFileWithSystem(filePath: String, controller: UIViewController) -> Bool {

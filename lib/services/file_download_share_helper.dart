@@ -3,10 +3,10 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:archive/archive_io.dart';
+import 'package:crypto/crypto.dart';
 import 'package:celechron/database/database_helper.dart';
 import 'package:celechron/design/app_notification.dart';
 import 'package:celechron/design/components/ael_components.dart';
-import 'package:celechron/design/icons/ael_icons.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
 import 'package:celechron/http/zjuServices/courses.dart';
@@ -37,11 +37,15 @@ class SavedDownloadRecord {
   final String savedPath;
   final String fileName;
   final String mimeType;
+  final String? recordKey;
+  final String? shareCachePath;
 
   const SavedDownloadRecord({
     required this.savedPath,
     required this.fileName,
     required this.mimeType,
+    this.recordKey,
+    this.shareCachePath,
   });
 }
 
@@ -55,12 +59,61 @@ class SaveTargetChoice {
 class FileDownloadShareHelper {
   FileDownloadShareHelper._();
 
+  /// 智云课堂单节课语音字幕 / 切片课件的全局统一持久化记录键（播放页与批量页共享同一状态）
+  static String zhiyunLessonRecordKey(
+    String subId, {
+    required bool isSubtitle,
+  }) => 'zhiyun|${subId.trim()}|${isSubtitle ? 'txt' : 'zip'}';
+
+  /// 返回兼容新旧版本、播放页与批量页的智云课节记录候选键（按优先级排序）
+  static List<String> zhiyunLessonRecordAliases({
+    required String subId,
+    String? courseId,
+    String? courseName,
+    String? title,
+    required bool isSubtitle,
+  }) {
+    final ext = isSubtitle ? 'txt' : 'zip';
+    final sid = subId.trim();
+    final cid = (courseId ?? '').trim();
+    final cname = (courseName ?? '').trim();
+    final t = (title ?? '').trim();
+    final keys = <String>[
+      if (sid.isNotEmpty) zhiyunLessonRecordKey(sid, isSubtitle: isSubtitle),
+      if (cid.isNotEmpty && sid.isNotEmpty) 'batch|$cid|$ext|$sid',
+      if (cname.isNotEmpty && sid.isNotEmpty) 'batch|$cname|$ext|$sid',
+      if (cid.isNotEmpty && sid.isNotEmpty) '$cid|$sid|$ext',
+      if (cname.isNotEmpty && sid.isNotEmpty) '$cname|$sid|$ext',
+      if (cid.isNotEmpty && t.isNotEmpty) '$cid|$t|$ext',
+      if (cname.isNotEmpty && t.isNotEmpty) '$cname|$t|$ext',
+    ];
+    final seen = <String>{};
+    return [
+      for (final k in keys)
+        if (seen.add(k)) k,
+    ];
+  }
+
+  static String _keyHash(String recordKey) =>
+      sha256.convert(utf8.encode(recordKey)).toString().substring(0, 16);
+
   static String sanitizeFileName(String raw) {
     final cleaned = raw
         .trim()
         .replaceAll(RegExp(r'[\\/:*?"<>|\r\n]'), '_')
         .trim();
-    return cleaned.isEmpty ? 'helechron_export' : cleaned;
+    if (cleaned.isEmpty) return 'helechron_export';
+    if (cleaned.runes.length <= 140) return cleaned;
+    final dotIdx = cleaned.lastIndexOf('.');
+    if (dotIdx > 0 && dotIdx < cleaned.length - 1) {
+      final ext = cleaned.substring(dotIdx);
+      final maxStem = 140 - ext.runes.length;
+      if (maxStem > 16) {
+        final stem = String.fromCharCodes(cleaned.runes.take(maxStem));
+        return '$stem$ext';
+      }
+    }
+    return String.fromCharCodes(cleaned.runes.take(140));
   }
 
   /// 根据用户输入和默认文件名生成安全文件名，若用户去掉了后缀且未输入新后缀则自动补回原后缀
@@ -295,18 +348,39 @@ class FileDownloadShareHelper {
     return SaveTargetChoice(directory: fallbackDir, fileName: finalFileName);
   }
 
-  static Future<Directory> _ensureShareCacheDir() async {
-    final tempDir = await getTemporaryDirectory();
-    final shareDir = Directory('${tempDir.path}/celechron_share');
-    if (!await shareDir.exists()) {
-      await shareDir.create(recursive: true);
+  static Future<Directory> _ensureShareCacheDir({String? recordKey}) async {
+    Directory baseDir;
+    try {
+      baseDir = await getApplicationSupportDirectory();
+    } catch (_) {
+      baseDir = await getTemporaryDirectory();
     }
-    return shareDir;
+    final rootDir = Directory('${baseDir.path}/celechron_share_store');
+    if (!await rootDir.exists()) {
+      await rootDir.create(recursive: true);
+    }
+    if (recordKey != null && recordKey.trim().isNotEmpty) {
+      final scoped = Directory('${rootDir.path}/${_keyHash(recordKey.trim())}');
+      if (!await scoped.exists()) {
+        await scoped.create(recursive: true);
+      }
+      return scoped;
+    }
+    return rootDir;
+  }
+
+  static Future<Directory?> _legacyTempShareDir() async {
+    try {
+      final tempDir = await getTemporaryDirectory();
+      return Directory('${tempDir.path}/celechron_share');
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<void> _pruneOldShareFiles(Directory shareDir) async {
     try {
-      final cutoff = DateTime.now().subtract(const Duration(days: 7));
+      final cutoff = DateTime.now().subtract(const Duration(days: 30));
       await for (final entity in shareDir.list()) {
         if (entity is File) {
           final stat = await entity.stat();
@@ -318,16 +392,20 @@ class FileDownloadShareHelper {
     } catch (_) {}
   }
 
-  /// 在应用沙盒缓存中准备一份标准命名副本，确保系统原生分享在各平台（含 HarmonyOS/Android SAF）均可稳定读取
+  /// 在应用持久化沙盒目录中准备一份标准命名副本，确保系统原生分享在各平台（含 HarmonyOS/Android SAF/iOS）
+  /// 以及清理临时缓存/应用重启后均可稳定读取且多课程同名课件互不覆盖
   static Future<File?> prepareShareCacheFile(
     String fileName, {
     File? sourceFile,
     List<int>? bytes,
+    String? recordKey,
   }) async {
     try {
       final safeName = sanitizeFileName(fileName);
-      final shareDir = await _ensureShareCacheDir();
-      await _pruneOldShareFiles(shareDir);
+      final shareDir = await _ensureShareCacheDir(recordKey: recordKey);
+      if (recordKey == null) {
+        await _pruneOldShareFiles(shareDir);
+      }
       final target = File('${shareDir.path}/$safeName');
       if (sourceFile != null && await sourceFile.exists()) {
         if (sourceFile.absolute.path == target.absolute.path) {
@@ -346,30 +424,58 @@ class FileDownloadShareHelper {
     return null;
   }
 
-  static Future<File?> findShareCacheFile(String fileName) async {
+  static Future<File?> findShareCacheFile(
+    String fileName, {
+    String? recordKey,
+    String? shareCachePath,
+  }) async {
+    if (shareCachePath != null && shareCachePath.trim().isNotEmpty) {
+      try {
+        final explicit = File(shareCachePath.trim());
+        if (await explicit.exists() && await explicit.length() > 0) {
+          return explicit;
+        }
+      } catch (_) {}
+    }
     try {
       final safeName = sanitizeFileName(fileName);
-      final shareDir = await _ensureShareCacheDir();
-      final f = File('${shareDir.path}/$safeName');
-      if (await f.exists() && await f.length() > 0) {
-        return f;
+      if (recordKey != null && recordKey.trim().isNotEmpty) {
+        final scopedDir = await _ensureShareCacheDir(recordKey: recordKey);
+        final scopedFile = File('${scopedDir.path}/$safeName');
+        if (await scopedFile.exists() && await scopedFile.length() > 0) {
+          return scopedFile;
+        }
+      }
+      final rootDir = await _ensureShareCacheDir();
+      final rootFile = File('${rootDir.path}/$safeName');
+      if (await rootFile.exists() && await rootFile.length() > 0) {
+        return rootFile;
+      }
+      final legacyDir = await _legacyTempShareDir();
+      if (legacyDir != null) {
+        final legacyFile = File('${legacyDir.path}/$safeName');
+        if (await legacyFile.exists() && await legacyFile.length() > 0) {
+          return legacyFile;
+        }
       }
     } catch (_) {}
     return null;
   }
 
-  /// 将临时文件写入目标目录，并在销毁临时文件前生成供原生分享使用的沙盒副本
+  /// 将临时文件写入目标目录，并在销毁临时文件前生成供原生分享使用的持久化沙盒副本
   static Future<SavedShareFileResult> saveTempFileAndPrepareShare({
     required File tempFile,
     required String targetDir,
     required String fileName,
     String? mimeType,
+    String? recordKey,
   }) async {
     final safeName = sanitizeFileName(fileName);
     final resolvedMime = mimeType ?? inferMimeType(safeName);
     final shareFile = await prepareShareCacheFile(
       safeName,
       sourceFile: tempFile,
+      recordKey: recordKey,
     );
 
     String? savedPath;
@@ -399,12 +505,13 @@ class FileDownloadShareHelper {
     );
   }
 
-  /// 下载 CoursewareItem 到用户指定目录并同步产出沙盒分享副本
+  /// 下载 CoursewareItem 到用户指定目录并同步产出持久化沙盒分享副本
   static Future<SavedShareFileResult> downloadCoursewareAndPrepareShare(
     HttpClient client, {
     required CoursewareItem item,
     required String saveDir,
     String? customFileName,
+    String? recordKey,
   }) async {
     final safeName =
         (customFileName != null && customFileName.trim().isNotEmpty)
@@ -418,20 +525,33 @@ class FileDownloadShareHelper {
             sizeBytes: item.sizeBytes,
             uploadId: item.uploadId,
             referenceId: item.referenceId,
+            activityId: item.activityId,
+            activityType: item.activityType,
+            fallbackUrl: item.fallbackUrl,
             directUrl: item.directUrl,
             source: item.source,
           );
-    final resolvedMime = inferMimeType(safeName);
+    var actualFileName = safeName;
+    var actualMime = inferMimeType(safeName);
     File? capturedShareFile;
 
     final savedPath = await Courses.downloadCoursewareFile(
       client,
       item: effectiveItem,
       saveDir: saveDir,
+      onResolvedFileName: (resolvedName) {
+        if (resolvedName.trim().isNotEmpty) {
+          actualFileName = resolvedName.trim();
+          actualMime = inferMimeType(actualFileName);
+        }
+      },
       nativeCopyToDir: (sourcePath, targetDir, fileName, {mimeType}) async {
+        actualFileName = fileName;
+        actualMime = inferMimeType(fileName);
         capturedShareFile = await prepareShareCacheFile(
           fileName,
           sourceFile: File(sourcePath),
+          recordKey: recordKey,
         );
         return OhosNativeService.instance.copyFileToDirectory(
           sourcePath,
@@ -450,8 +570,9 @@ class FileDownloadShareHelper {
       final localFile = File(savedPath);
       if (await localFile.exists()) {
         capturedShareFile = await prepareShareCacheFile(
-          safeName,
+          actualFileName,
           sourceFile: localFile,
+          recordKey: recordKey,
         );
       }
     }
@@ -459,8 +580,8 @@ class FileDownloadShareHelper {
     return SavedShareFileResult(
       savedPath: savedPath,
       shareFile: capturedShareFile,
-      fileName: safeName,
-      mimeType: resolvedMime,
+      fileName: actualFileName,
+      mimeType: actualMime,
     );
   }
 
@@ -507,6 +628,7 @@ class FileDownloadShareHelper {
     required String savedPath,
     required String fileName,
     String? mimeType,
+    String? shareCachePath,
   }) async {
     try {
       final records = await _loadRecords();
@@ -514,6 +636,8 @@ class FileDownloadShareHelper {
         'savedPath': savedPath,
         'fileName': fileName,
         'mimeType': mimeType ?? inferMimeType(fileName),
+        if (shareCachePath != null && shareCachePath.trim().isNotEmpty)
+          'shareCachePath': shareCachePath.trim(),
         'savedAt': DateTime.now().millisecondsSinceEpoch,
       };
       final f = await _recordsFile();
@@ -543,7 +667,7 @@ class FileDownloadShareHelper {
   /// 读取并校验下载记录：
   /// - 应用私有目录直接校验本地文件；
   /// - Android SAF / 鸿蒙外部公共目录受沙箱限制无法通过 dart:io File.exists() 探测，
-  ///   先查沙盒缓存与原生存在性接口；仅在原生明确确认已删除（返回 false）时才判空，
+  ///   先查持久化沙盒分享缓存与原生存在性接口；仅在原生明确确认已删除（返回 false）时才判空，
   ///   避免重新进入页面后丢失已下载状态记忆。
   static Future<SavedDownloadRecord?> getDownloadRecord(String key) async {
     final records = await _loadRecords();
@@ -551,6 +675,7 @@ class FileDownloadShareHelper {
     if (raw is! Map) return null;
     final savedPath = '${raw['savedPath'] ?? ''}';
     final fileName = '${raw['fileName'] ?? ''}';
+    final shareCachePath = raw['shareCachePath']?.toString();
     if (savedPath.isEmpty || fileName.isEmpty) return null;
 
     var exists = false;
@@ -562,7 +687,13 @@ class FileDownloadShareHelper {
       } catch (_) {}
     }
     if (!exists) {
-      exists = await findShareCacheFile(fileName) != null;
+      exists =
+          await findShareCacheFile(
+            fileName,
+            recordKey: key,
+            shareCachePath: shareCachePath,
+          ) !=
+          null;
     }
     if (!exists) {
       final inPrivate = await _isInsideAppPrivateDir(savedPath);
@@ -582,15 +713,35 @@ class FileDownloadShareHelper {
       savedPath: savedPath,
       fileName: fileName,
       mimeType: '${raw['mimeType'] ?? inferMimeType(fileName)}',
+      recordKey: key,
+      shareCachePath: shareCachePath,
     );
   }
 
-  /// 尝试从沙盒分享缓存、直接路径或原生 SAF/CoreFileKit 通道恢复可分享的本地缓存文件
+  /// 按优先级依次查找多个候选 recordKey，兼容不同入口及历史版本的下载记录
+  static Future<SavedDownloadRecord?> getDownloadRecordAny(
+    Iterable<String> keys,
+  ) async {
+    for (final key in keys) {
+      if (key.trim().isEmpty) continue;
+      final rec = await getDownloadRecord(key);
+      if (rec != null) return rec;
+    }
+    return null;
+  }
+
+  /// 尝试从持久化分享缓存、直接路径或原生 SAF/CoreFileKit/安全作用域通道恢复可分享的本地缓存文件
   static Future<File?> recoverShareFileFromSavedPath({
     required String? savedPath,
     required String fileName,
+    String? recordKey,
+    String? shareCachePath,
   }) async {
-    final cached = await findShareCacheFile(fileName);
+    final cached = await findShareCacheFile(
+      fileName,
+      recordKey: recordKey,
+      shareCachePath: shareCachePath,
+    );
     if (cached != null) return cached;
 
     if (savedPath == null || savedPath.isEmpty) return null;
@@ -599,13 +750,17 @@ class FileDownloadShareHelper {
       try {
         final f = File(savedPath);
         if (await f.exists() && await f.length() > 0) {
-          return await prepareShareCacheFile(fileName, sourceFile: f);
+          return await prepareShareCacheFile(
+            fileName,
+            sourceFile: f,
+            recordKey: recordKey,
+          );
         }
       } catch (_) {}
     }
 
     try {
-      final shareDir = await _ensureShareCacheDir();
+      final shareDir = await _ensureShareCacheDir(recordKey: recordKey);
       final dest = File('${shareDir.path}/${sanitizeFileName(fileName)}');
       final copied = await OhosNativeService.instance.copySavedFileToCache(
         savedPath,
@@ -625,6 +780,7 @@ class FileDownloadShareHelper {
   static Future<bool> exportFile(
     BuildContext context, {
     required String recordKey,
+    List<String>? aliasRecordKeys,
     required String defaultFileName,
     required String mimeType,
     required Future<bool> Function(File tempFile) writeTemp,
@@ -633,13 +789,39 @@ class FileDownloadShareHelper {
     String? title,
   }) async {
     if (share) {
-      final record = await getDownloadRecord(recordKey);
+      final candidateKeys = <String>[
+        recordKey,
+        if (aliasRecordKeys != null) ...aliasRecordKeys,
+      ];
+      final record = await getDownloadRecordAny(candidateKeys);
       if (record != null) {
         return shareSavedOrPrepare(
           savedPath: record.savedPath,
           fileName: record.fileName,
           mimeType: record.mimeType,
+          recordKey: record.recordKey ?? recordKey,
+          shareCachePath: record.shareCachePath,
           subject: record.fileName,
+          onPrepareShareFile: () async {
+            final tempFile = File(
+              '${Directory.systemTemp.path}/temp_recover_${DateTime.now().millisecondsSinceEpoch}',
+            );
+            try {
+              final ok = await writeTemp(tempFile);
+              if (!ok || !await tempFile.exists()) return null;
+              return await prepareShareCacheFile(
+                record.fileName,
+                sourceFile: tempFile,
+                recordKey: recordKey,
+              );
+            } catch (_) {
+              return null;
+            } finally {
+              try {
+                if (await tempFile.exists()) await tempFile.delete();
+              } catch (_) {}
+            }
+          },
         );
       }
     }
@@ -664,6 +846,7 @@ class FileDownloadShareHelper {
         targetDir: target.directory,
         fileName: target.fileName,
         mimeType: mimeType,
+        recordKey: recordKey,
       );
       if (!res.isSuccess) {
         AppNotification.error('保存失败', '未能写入目标目录');
@@ -674,6 +857,7 @@ class FileDownloadShareHelper {
         savedPath: res.savedPath!,
         fileName: res.fileName,
         mimeType: res.mimeType,
+        shareCachePath: res.shareFile?.path,
       );
       AppNotification.success(
         share ? '已保存，正在分享' : '下载完成',
@@ -1000,9 +1184,7 @@ class FileDownloadShareHelper {
     }
   }
 
-  /// 分享单个或多个文件：
-  /// - 单文件直接唤起系统原生分享面板；
-  /// - 多文件时根据文件类型（纯文本字幕 / 切片课件压缩包 / 通用课件附件）提供推荐的单包分享与直接多文件分享选项。
+  /// 直接调用系统原生分享（单文件或多文件），不使用自定义单文件打包替代原生多选分享
   static Future<bool> shareFilesWithBatchOption(
     BuildContext context,
     List<File> files, {
@@ -1010,115 +1192,9 @@ class FileDownloadShareHelper {
     required String subject,
     String? text,
   }) async {
-    final validFiles = <File>[];
-    final validMimes = <String>[];
-    for (var i = 0; i < files.length; i++) {
-      final f = files[i];
-      if (await f.exists() && await f.length() > 0) {
-        validFiles.add(f);
-        validMimes.add(
-          (mimeTypes != null && i < mimeTypes.length)
-              ? mimeTypes[i]
-              : inferMimeType(f.path),
-        );
-      }
-    }
-    if (validFiles.isEmpty) {
-      AppNotification.info('分享提示', '未能定位到可分享的本地文件，请重新点击分享或下载重试');
-      return false;
-    }
-    if (validFiles.length == 1) {
-      return shareFiles(
-        validFiles,
-        mimeTypes: validMimes,
-        subject: subject,
-        text: text,
-      );
-    }
-    if (!context.mounted) return false;
-
-    final allTxt = validFiles.every(
-      (f) => f.path.toLowerCase().endsWith('.txt'),
-    );
-    final allZip = validFiles.every(
-      (f) => f.path.toLowerCase().endsWith('.zip'),
-    );
-    final count = validFiles.length;
-
-    final actions = <AelActionOption<String>>[
-      if (allTxt)
-        AelActionOption<String>(
-          icon: AelIcons.file,
-          label: '合并为单个 .txt 分享（推荐，含全部 $count 节）',
-          subtitle: '把所选语音字幕按顺序合成一篇文档，微信/QQ/AI 可完整接收与预览',
-          value: 'merge_txt',
-          isDefault: true,
-        ),
-      AelActionOption<String>(
-        icon: allZip ? AelIcons.image : AelIcons.folder,
-        label: allZip
-            ? '合并为一个 ZIP 分享（推荐，含全部 $count 节）'
-            : '打包为 ZIP 分享（${allTxt ? "保留各节独立文件" : "推荐，共 $count 个"}）',
-        subtitle: allZip
-            ? '按课节分文件夹归档所有 PPT 切片，避免微信多选丢失或无法解压'
-            : '将全部 $count 个文件打成单个压缩包，微信/QQ 等可一次完整接收',
-        value: allZip ? 'zip_flatten' : 'zip',
-        isDefault: !allTxt,
-      ),
-      AelActionOption<String>(
-        icon: AelIcons.share,
-        label: '直接多文件分享（共 $count 个文件）',
-        subtitle: '适合邮箱、网盘、华为分享/隔空投送；微信/QQ 通常仅保留其中 1 个文件',
-        value: 'multi',
-      ),
-    ];
-
-    final mode = await showAelActionSheet<String>(
-      context: context,
-      title: '分享 $count 个文件',
-      message: '微信、QQ 等应用接收系统多文件分享时往往只保留 1 个文件，推荐合成单个文件或 ZIP 发送。',
-      actions: actions,
-    );
-    if (mode == null) return false;
-
-    if (mode == 'merge_txt') {
-      final merged = await bundleTextFilesToMergedTxt(
-        validFiles,
-        mergedBaseName: '${subject}_$count节合集',
-      );
-      if (merged == null) {
-        AppNotification.error('合并失败', '未能生成合并文本文件，请尝试打包 ZIP 或重试');
-        return false;
-      }
-      return shareFiles(
-        [merged],
-        mimeTypes: const ['text/plain'],
-        subject: _baseName(merged.path),
-        text: text,
-      );
-    }
-
-    if (mode == 'zip' || mode == 'zip_flatten') {
-      final zipFile = await bundleFilesToZip(
-        validFiles,
-        zipBaseName: '${subject}_$count个文件',
-        flattenNestedZips: mode == 'zip_flatten',
-      );
-      if (zipFile == null) {
-        AppNotification.error('打包失败', '未能生成 ZIP 压缩包，请尝试减少选中数量或使用直接多文件分享');
-        return false;
-      }
-      return shareFiles(
-        [zipFile],
-        mimeTypes: const ['application/zip'],
-        subject: _baseName(zipFile.path),
-        text: text,
-      );
-    }
-
     return shareFiles(
-      validFiles,
-      mimeTypes: validMimes,
+      files,
+      mimeTypes: mimeTypes,
       subject: subject,
       text: text,
     );
@@ -1131,11 +1207,15 @@ class FileDownloadShareHelper {
     String? mimeType,
     String? subject,
     String? text,
+    String? recordKey,
+    String? shareCachePath,
     Future<File?> Function()? onPrepareShareFile,
   }) async {
     File? target = await recoverShareFileFromSavedPath(
       savedPath: savedPath,
       fileName: fileName,
+      recordKey: recordKey,
+      shareCachePath: shareCachePath,
     );
     if (target == null && onPrepareShareFile != null) {
       target = await onPrepareShareFile();

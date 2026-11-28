@@ -120,10 +120,58 @@ class Courses {
     }
   }
 
-  /// 确保获取到有效的学在浙大业务 session Cookie，若失效自动利用存储的 SSO 凭据重新登录
-  static Future<Cookie?> ensureSession(HttpClient httpClient) async {
-    final existing = cachedSession;
-    if (existing != null) return existing;
+  static String? sanitizeDownloadFileName(String raw) {
+    final cleaned = raw
+        .trim()
+        .replaceAll(RegExp(r'[\\/:*?"<>|\r\n]'), '_')
+        .trim();
+    if (cleaned.isEmpty) return null;
+    if (cleaned.runes.length <= 140) return cleaned;
+    final dotIdx = cleaned.lastIndexOf('.');
+    if (dotIdx > 0 && dotIdx < cleaned.length - 1) {
+      final ext = cleaned.substring(dotIdx);
+      final maxStem = 140 - ext.runes.length;
+      if (maxStem > 16) {
+        final stem = String.fromCharCodes(cleaned.runes.take(maxStem));
+        return '$stem$ext';
+      }
+    }
+    return String.fromCharCodes(cleaned.runes.take(140));
+  }
+
+  static Uri _upgradeZjuHttps(Uri uri) {
+    final host = uri.host.toLowerCase();
+    if (uri.scheme == 'http' &&
+        (host == 'zju.edu.cn' || host.endsWith('.zju.edu.cn'))) {
+      return uri.replace(scheme: 'https');
+    }
+    return uri;
+  }
+
+  static void _clearCachedSession() {
+    _cachedStaticSession = null;
+    try {
+      if (Hive.isBoxOpen('dbOptions')) {
+        final box = Hive.box('dbOptions');
+        box.delete('courses_session_name');
+        box.delete('courses_session_value');
+        box.delete('courses_session_domain');
+        box.delete('courses_session_path');
+      }
+    } catch (_) {}
+  }
+
+  /// 确保获取到有效的学在浙大业务 session Cookie；当 [forceRefresh] 为 true 时清除旧缓存并用统一身份认证重登
+  static Future<Cookie?> ensureSession(
+    HttpClient httpClient, {
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh) {
+      final existing = cachedSession;
+      if (existing != null) return existing;
+    } else {
+      _clearCachedSession();
+    }
     try {
       const secureStorage = FlutterSecureStorage();
       final username = await secureStorage.read(key: 'username');
@@ -1487,76 +1535,160 @@ class Courses {
     required String courseName,
     String? courseCode,
   }) async {
-    final session = await ensureSession(httpClient);
+    var session = await ensureSession(httpClient);
     if (session == null) {
       return const [];
     }
 
-    final tcCourseIds = await _resolveTronClassCourseIds(
+    var tcCourseIds = await _resolveTronClassCourseIds(
       httpClient,
       session,
       courseName: courseName,
       courseCode: courseCode,
     );
     if (tcCourseIds.isEmpty) {
+      // 若缓存 session 可能已过期，强制重登后再解析一次课程 ID
+      final refreshed = await ensureSession(httpClient, forceRefresh: true);
+      if (refreshed != null && refreshed.value != session.value) {
+        session = refreshed;
+        tcCourseIds = await _resolveTronClassCourseIds(
+          httpClient,
+          session,
+          courseName: courseName,
+          courseCode: courseCode,
+        );
+      }
+    }
+    if (tcCourseIds.isEmpty) {
       return const [];
     }
 
     final results = <CoursewareItem>[];
     final seenKeys = <String>{};
+    var sessionRefreshed = false;
 
-    for (final tcId in tcCourseIds) {
-      final endpoints = [
-        Uri.parse('https://courses.zju.edu.cn/api/courses/$tcId/activities'),
-        Uri.parse(
-            'https://courses.zju.edu.cn/api/courses/$tcId/homework-activities?page=1&page_size=50&reloadPage=false'),
+    void absorbUploadsFromActivity(
+      Map<String, dynamic> act, {
+      required String defaultSection,
+    }) {
+      final actId = (asDouble(act['id']) ?? 0).toInt();
+      final actType =
+          (asString(act['type']) ?? asString(act['activity_type']) ?? '')
+              .trim();
+      final actTitle = (asString(act['title']) ?? defaultSection).trim();
+      final uploadLists = <List<dynamic>>[
+        asDynamicList(act['uploads']) ?? const [],
+        asDynamicList(act['attachments']) ?? const [],
+        asDynamicList(asStringMap(act['data'])?['uploads']) ?? const [],
       ];
-      for (final uri in endpoints) {
-        try {
-          final req = await httpClient.getUrl(uri).timeout(
-                const Duration(seconds: 10),
-                onTimeout: () => throw requestTimeout(),
-              );
-          req.cookies.add(session);
-          req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-          final resp = await req.close().timeout(
-                const Duration(seconds: 10),
-                onTimeout: () => throw requestTimeout(),
-              );
-          if (resp.statusCode != HttpStatus.ok) continue;
-          final body = await readResponseBody(resp, context: '学在浙大课件列表');
-          final json = decodeJsonMap(body, context: '学在浙大课件列表');
-          final actList = asDynamicList(json['activities']) ??
-              asDynamicList(json['homework_activities']) ??
-              const [];
-          for (final rawAct in actList) {
-            final act = asStringMap(rawAct);
-            if (act == null) continue;
-            final actTitle = asString(act['title']) ?? '课程资料';
-            final uploads = asDynamicList(act['uploads']) ?? const [];
-            for (final rawUp in uploads) {
-              final up = asStringMap(rawUp);
-              if (up == null) continue;
-              final uploadId = (asDouble(up['id']) ?? 0).toInt();
-              final refId = (asDouble(up['reference_id']) ?? 0).toInt();
-              final name = asString(up['name']) ?? '';
-              final size = (asDouble(up['size']) ?? 0).toInt();
-              if (name.isEmpty || (uploadId <= 0 && refId <= 0)) continue;
-              final key = '${uploadId}_${refId}_$name';
-              if (seenKeys.add(key)) {
-                results.add(CoursewareItem(
-                  name: name,
-                  sectionTitle: actTitle,
-                  sizeBytes: size,
-                  uploadId: uploadId,
-                  referenceId: refId,
-                  source: '学在浙大',
-                ));
-              }
+      for (final uploads in uploadLists) {
+        for (final rawUp in uploads) {
+          final up = asStringMap(rawUp);
+          if (up == null) continue;
+          final uploadId = (asDouble(up['id']) ?? 0).toInt();
+          final refId = (asDouble(up['reference_id']) ?? 0).toInt();
+          final name = (asString(up['name']) ?? '').trim();
+          final size = (asDouble(up['size']) ?? 0).toInt();
+          final rawFallbackUrl =
+              asString(up['download_url']) ?? asString(up['url']);
+          if (name.isEmpty ||
+              (uploadId <= 0 &&
+                  refId <= 0 &&
+                  (rawFallbackUrl == null || rawFallbackUrl.trim().isEmpty))) {
+            continue;
+          }
+          final key = '${uploadId}_${refId}_$name';
+          if (seenKeys.add(key)) {
+            results.add(CoursewareItem(
+              name: name,
+              sectionTitle: actTitle.isNotEmpty ? actTitle : '课程资料',
+              sizeBytes: size,
+              uploadId: uploadId,
+              referenceId: refId,
+              activityId: actId,
+              activityType: actType,
+              fallbackUrl: rawFallbackUrl?.trim(),
+              source: '学在浙大',
+            ));
+          }
+        }
+      }
+    }
+
+    Future<Map<String, dynamic>?> fetchJsonWithRefresh(Uri uri) async {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final req = await httpClient.getUrl(uri).timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => throw requestTimeout(),
+            );
+        req.followRedirects = false;
+        req.cookies.add(session!);
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        final resp = await req.close().timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => throw requestTimeout(),
+            );
+        if (resp.statusCode == HttpStatus.unauthorized ||
+            resp.statusCode == HttpStatus.found ||
+            resp.statusCode == HttpStatus.forbidden) {
+          await resp.drain();
+          if (!sessionRefreshed) {
+            sessionRefreshed = true;
+            final refreshed =
+                await ensureSession(httpClient, forceRefresh: true);
+            if (refreshed != null) {
+              session = refreshed;
+              continue;
             }
           }
+          return null;
+        }
+        if (resp.statusCode != HttpStatus.ok) {
+          await resp.drain();
+          return null;
+        }
+        final body = await readResponseBody(resp, context: '学在浙大课件列表');
+        return decodeJsonMap(body, context: '学在浙大课件列表');
+      }
+      return null;
+    }
+
+    for (final tcId in tcCourseIds) {
+      try {
+        final actUri = Uri.parse(
+            'https://courses.zju.edu.cn/api/courses/$tcId/activities');
+        final json = await fetchJsonWithRefresh(actUri);
+        if (json != null) {
+          final actList = asDynamicList(json['activities']) ?? const [];
+          for (final rawAct in actList) {
+            final act = asStringMap(rawAct);
+            if (act != null) {
+              absorbUploadsFromActivity(act, defaultSection: '课程资料');
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('fetchCoursewareList (activities/$tcId) error: $e');
+      }
+
+      for (var page = 1; page <= 5; page++) {
+        try {
+          final hwUri = Uri.parse(
+              'https://courses.zju.edu.cn/api/courses/$tcId/homework-activities?page=$page&page_size=100&reloadPage=false');
+          final json = await fetchJsonWithRefresh(hwUri);
+          if (json == null) break;
+          final hwList = asDynamicList(json['homework_activities']) ?? const [];
+          for (final rawAct in hwList) {
+            final act = asStringMap(rawAct);
+            if (act != null) {
+              absorbUploadsFromActivity(act, defaultSection: '作业附件');
+            }
+          }
+          final totalPages = (asDouble(json['pages']) ?? 1).toInt();
+          if (page >= totalPages || hwList.isEmpty) break;
         } catch (e) {
-          debugPrint('fetchCoursewareList ($uri) error: $e');
+          debugPrint('fetchCoursewareList (homework/$tcId p=$page) error: $e');
+          break;
         }
       }
     }
@@ -1572,66 +1704,76 @@ class Courses {
   }) async {
     Future<List<int>> queryCoursesWithKeyword(String keyword) async {
       final uri = Uri.parse('https://courses.zju.edu.cn/api/my-courses');
-      final req = await httpClient.postUrl(uri).timeout(
-            const Duration(seconds: 10),
-            onTimeout: () => throw requestTimeout(),
-          );
-      req.cookies.add(session);
-      req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
-      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      final payload = jsonEncode({
-        'fields':
-            'id,name,course_code,department(id,name),start_date,end_date,is_started,is_closed,academic_year_id,semester_id,credit,display_name,instructors(id,name)',
-        'page': 1,
-        'page_size': 100,
-        'conditions': {
-          'status': ['ongoing', 'notStarted', 'closed'],
-          'keyword': keyword,
-          'classify_type': 'recently_started',
-          'display_studio_list': false,
-        },
-        'showScorePassedStatus': false,
-      });
-      final payloadBytes = utf8.encode(payload);
-      req.contentLength = payloadBytes.length;
-      req.add(payloadBytes);
-
-      final resp = await req.close().timeout(
-            const Duration(seconds: 10),
-            onTimeout: () => throw requestTimeout(),
-          );
-      if (resp.statusCode != HttpStatus.ok) return const [];
-      final body = await readResponseBody(resp, context: '学在浙大我的课程');
-      final json = decodeJsonMap(body, context: '学在浙大我的课程');
-      final courses = asDynamicList(json['courses']) ?? const [];
-
       final codeMatches = <int>[];
       final nameMatches = <int>[];
       final normalizedTargetCode =
           (courseCode ?? '').replaceAll(RegExp(r'\s+'), '').toLowerCase();
 
-      for (final raw in courses) {
-        final c = asStringMap(raw);
-        if (c == null) continue;
-        final id = (asDouble(c['id']) ?? 0).toInt();
-        if (id <= 0) continue;
-        final cCode =
-            (asString(c['course_code']) ?? '').replaceAll(RegExp(r'\s+'), '').toLowerCase();
-        final cName = asString(c['name']) ?? asString(c['display_name']) ?? '';
+      for (var page = 1; page <= 5; page++) {
+        final req = await httpClient.postUrl(uri).timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => throw requestTimeout(),
+            );
+        req.followRedirects = false;
+        req.cookies.add(session);
+        req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        final payload = jsonEncode({
+          'fields':
+              'id,name,course_code,department(id,name),start_date,end_date,is_started,is_closed,academic_year_id,semester_id,credit,display_name,instructors(id,name)',
+          'page': page,
+          'page_size': 100,
+          'conditions': {
+            'status': ['ongoing', 'notStarted', 'closed'],
+            'keyword': keyword,
+            'classify_type': 'recently_started',
+            'display_studio_list': false,
+          },
+          'showScorePassedStatus': false,
+        });
+        final payloadBytes = utf8.encode(payload);
+        req.contentLength = payloadBytes.length;
+        req.add(payloadBytes);
 
-        if (normalizedTargetCode.isNotEmpty &&
-            cCode.isNotEmpty &&
-            (cCode == normalizedTargetCode ||
-                cCode.contains(normalizedTargetCode) ||
-                normalizedTargetCode.contains(cCode))) {
-          codeMatches.add(id);
-          continue;
+        final resp = await req.close().timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => throw requestTimeout(),
+            );
+        if (resp.statusCode != HttpStatus.ok) {
+          await resp.drain();
+          break;
         }
-        if (courseName.trim().isNotEmpty &&
-            cName.trim().isNotEmpty &&
-            ZhiyunService.matchesCourseName(courseName, cName)) {
-          nameMatches.add(id);
+        final body = await readResponseBody(resp, context: '学在浙大我的课程');
+        final json = decodeJsonMap(body, context: '学在浙大我的课程');
+        final courses = asDynamicList(json['courses']) ?? const [];
+
+        for (final raw in courses) {
+          final c = asStringMap(raw);
+          if (c == null) continue;
+          final id = (asDouble(c['id']) ?? 0).toInt();
+          if (id <= 0) continue;
+          final cCode = (asString(c['course_code']) ?? '')
+              .replaceAll(RegExp(r'\s+'), '')
+              .toLowerCase();
+          final cName =
+              asString(c['name']) ?? asString(c['display_name']) ?? '';
+
+          if (normalizedTargetCode.isNotEmpty &&
+              cCode.isNotEmpty &&
+              (cCode == normalizedTargetCode ||
+                  cCode.contains(normalizedTargetCode) ||
+                  normalizedTargetCode.contains(cCode))) {
+            if (!codeMatches.contains(id)) codeMatches.add(id);
+            continue;
+          }
+          if (courseName.trim().isNotEmpty &&
+              cName.trim().isNotEmpty &&
+              ZhiyunService.matchesCourseName(courseName, cName)) {
+            if (!nameMatches.contains(id)) nameMatches.add(id);
+          }
         }
+        final totalPages = (asDouble(json['pages']) ?? 1).toInt();
+        if (page >= totalPages || courses.isEmpty) break;
       }
       return codeMatches.isNotEmpty ? codeMatches : nameMatches;
     }
@@ -2060,7 +2202,7 @@ class Courses {
     }
   }
 
-  /// 下载课件或附件到本地指定目录（包含 4 级回退下载链，支持仅预览 PDF 课件提取直链下载）
+  /// 下载课件或附件到本地指定目录（兼容参考下载、原始下载、refer_id 排程原档与仅预览 PDF 提取，并在会话失效时自动重登）
   static Future<String?> downloadCoursewareFile(
     HttpClient httpClient, {
     required CoursewareItem item,
@@ -2071,102 +2213,318 @@ class Courses {
       String fileName, {
       String? mimeType,
     })? nativeCopyToDir,
+    void Function(String resolvedFileName)? onResolvedFileName,
   }) async {
-    final session = await ensureSession(httpClient);
-    final candidateUrls = <String>[];
-
-    if (item.directUrl != null && item.directUrl!.isNotEmpty) {
-      candidateUrls.add(item.directUrl!);
-    }
-    if (item.referenceId > 0) {
-      candidateUrls.add(
-          'https://courses.zju.edu.cn/api/uploads/reference/${item.referenceId}/blob');
-    }
-    if (item.uploadId > 0) {
-      candidateUrls
-          .add('https://courses.zju.edu.cn/api/uploads/${item.uploadId}/blob');
-    }
-
-    // 针对禁止直接下载但允许预览的 PDF/Office 课件，通过 preview=true 接口获取签名直链
-    if (item.referenceId > 0 && session != null) {
-      try {
-        final previewUri = Uri.parse(
-            'https://courses.zju.edu.cn/api/uploads/reference/document/${item.referenceId}/url?preview=true');
-        final req = await httpClient
-            .getUrl(previewUri)
-            .timeout(const Duration(seconds: 8));
-        req.cookies.add(session);
-        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-        final resp = await req.close().timeout(const Duration(seconds: 8));
-        if (resp.statusCode == HttpStatus.ok) {
-          final body = await readResponseBody(resp, context: '学在浙大课件预览链接');
-          final json = decodeJsonMap(body, context: '学在浙大课件预览链接');
-          final signedUrl = asString(json['url']);
-          if (signedUrl != null && signedUrl.isNotEmpty) {
-            candidateUrls.add(signedUrl);
-          }
-        }
-      } catch (_) {}
-    }
-
-    final safeName = item.name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     final directWritable = await isDirectoryDirectlyWritable(saveDir);
     if (!directWritable && nativeCopyToDir == null) {
       return null;
     }
 
-    for (final urlStr in candidateUrls) {
+    final safeName = sanitizeDownloadFileName(item.name) ?? 'courseware_file';
+    final coursesBase = Uri.parse('https://courses.zju.edu.cn/');
+    var session = await ensureSession(httpClient);
+    var sessionRefreshed = false;
+
+    String? referParamsQuery() {
+      if (item.activityId <= 0 || item.activityType == 'exam') return null;
+      final referType = item.activityType == 'classroom'
+          ? 'classroom_activity'
+          : 'learning_activity';
+      return 'refer_id=${item.activityId}&refer_type=$referType';
+    }
+
+    Uri? normalizeUrl(String? raw, {Uri? base}) {
+      if (raw == null || raw.trim().isEmpty) return null;
       try {
-        var currentUri = Uri.parse(urlStr);
-        for (int hop = 0; hop < 6; hop++) {
+        final resolved = (base ?? coursesBase).resolve(raw.trim());
+        return _upgradeZjuHttps(resolved);
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final effectiveRefId =
+        item.referenceId > 0 ? item.referenceId : item.uploadId;
+    final referQuery = referParamsQuery();
+
+    List<(Uri uri, bool isPreviewPdf)> buildDirectCandidates() {
+      final list = <(Uri, bool)>[];
+      final seen = <String>{};
+      void add(Uri? uri, {bool isPreview = false}) {
+        if (uri == null) return;
+        if (seen.add(uri.toString())) {
+          list.add((uri, isPreview));
+        }
+      }
+
+      add(normalizeUrl(item.directUrl));
+      add(normalizeUrl(item.fallbackUrl));
+      if (effectiveRefId > 0) {
+        add(Uri.parse(
+            'https://courses.zju.edu.cn/api/uploads/reference/$effectiveRefId/blob'));
+        if (referQuery != null) {
+          add(Uri.parse(
+              'https://courses.zju.edu.cn/api/uploads/reference/$effectiveRefId/blob?$referQuery'));
+        }
+      }
+      if (item.uploadId > 0) {
+        add(Uri.parse(
+            'https://courses.zju.edu.cn/api/uploads/${item.uploadId}/blob'));
+        if (referQuery != null) {
+          add(Uri.parse(
+              'https://courses.zju.edu.cn/api/uploads/${item.uploadId}/blob?$referQuery'));
+        }
+      }
+      return list;
+    }
+
+    Future<List<(Uri uri, bool isPreviewPdf)>> fetchPreviewCandidates() async {
+      final urls = <(Uri, bool)>[];
+      final seen = <String>{};
+      final docIds = <int>{
+        if (effectiveRefId > 0) effectiveRefId,
+        if (item.uploadId > 0) item.uploadId,
+      };
+      final previewEndpoints = <Uri>[
+        for (final docId in docIds) ...[
+          Uri.parse(
+              'https://courses.zju.edu.cn/api/uploads/reference/document/$docId/url?preview=true'),
+          if (referQuery != null)
+            Uri.parse(
+                'https://courses.zju.edu.cn/api/uploads/reference/document/$docId/url?preview=true&$referQuery'),
+        ],
+        if (item.uploadId > 0)
+          Uri.parse(
+              'https://courses.zju.edu.cn/api/uploads/document/${item.uploadId}/url?preview=true'),
+      ];
+      for (final previewUri in previewEndpoints) {
+        try {
           final req = await httpClient
-              .getUrl(currentUri)
-              .timeout(const Duration(seconds: 15));
+              .getUrl(previewUri)
+              .timeout(const Duration(seconds: 8));
           req.followRedirects = false;
-          if (session != null && currentUri.host.contains('zju.edu.cn')) {
-            req.cookies.add(session);
-          }
-          final resp = await req.close().timeout(const Duration(seconds: 30));
-          if (resp.isRedirect ||
-              resp.statusCode == HttpStatus.movedPermanently ||
-              resp.statusCode == HttpStatus.found ||
-              resp.statusCode == HttpStatus.seeOther ||
-              resp.statusCode == HttpStatus.temporaryRedirect) {
-            final loc = resp.headers.value(HttpHeaders.locationHeader);
+          if (session != null) req.cookies.add(session!);
+          req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+          req.headers.set(HttpHeaders.refererHeader, 'https://courses.zju.edu.cn/');
+          final resp = await req.close().timeout(const Duration(seconds: 8));
+          if ((resp.statusCode == HttpStatus.unauthorized ||
+                  resp.statusCode == HttpStatus.found) &&
+              !sessionRefreshed) {
             await resp.drain();
-            if (loc != null && loc.isNotEmpty) {
-              currentUri = currentUri.resolve(loc);
-              continue;
+            sessionRefreshed = true;
+            final refreshed =
+                await ensureSession(httpClient, forceRefresh: true);
+            if (refreshed != null) {
+              session = refreshed;
+              final retryReq = await httpClient
+                  .getUrl(previewUri)
+                  .timeout(const Duration(seconds: 8));
+              retryReq.followRedirects = false;
+              retryReq.cookies.add(session!);
+              retryReq.headers.set(HttpHeaders.acceptHeader, 'application/json');
+              retryReq.headers
+                  .set(HttpHeaders.refererHeader, 'https://courses.zju.edu.cn/');
+              final retryResp =
+                  await retryReq.close().timeout(const Duration(seconds: 8));
+              if (retryResp.statusCode == HttpStatus.ok) {
+                final body =
+                    await readResponseBody(retryResp, context: '学在浙大课件预览链接');
+                final json = decodeJsonMap(body, context: '学在浙大课件预览链接');
+                final signedUrl = asString(json['url']) ??
+                    asString(json['pdf_url']) ??
+                    asString(json['origin_url']) ??
+                    asString(asStringMap(json['data'])?['url']);
+                final normalized = normalizeUrl(signedUrl, base: previewUri);
+                if (normalized != null && seen.add(normalized.toString())) {
+                  urls.add((normalized, true));
+                  break;
+                }
+              } else {
+                await retryResp.drain();
+              }
             }
-            break;
+            continue;
           }
           if (resp.statusCode == HttpStatus.ok) {
-            final contentType =
-                resp.headers.value(HttpHeaders.contentTypeHeader) ?? '';
-            if (contentType.contains('text/html')) {
-              await resp.drain();
+            final body = await readResponseBody(resp, context: '学在浙大课件预览链接');
+            final json = decodeJsonMap(body, context: '学在浙大课件预览链接');
+            final signedUrl = asString(json['url']) ??
+                asString(json['pdf_url']) ??
+                asString(json['origin_url']) ??
+                asString(asStringMap(json['data'])?['url']);
+            final normalized = normalizeUrl(signedUrl, base: previewUri);
+            if (normalized != null && seen.add(normalized.toString())) {
+              urls.add((normalized, true));
               break;
-            }
-            final saved = await saveHttpResponseToDirectory(
-              resp,
-              saveDir: saveDir,
-              fileName: safeName,
-              mimeType: contentType.split(';').first.trim(),
-              directWritable: directWritable,
-              nativeCopyToDir: nativeCopyToDir,
-            );
-            if (saved != null && saved.isNotEmpty) {
-              return saved;
             }
           } else {
             await resp.drain();
           }
+        } catch (_) {}
+      }
+      return urls;
+    }
+
+    String resolveTargetFileName(String contentType, bool isPreviewFallback) {
+      final cleanContentType = contentType.split(';').first.trim().toLowerCase();
+      final lowerName = safeName.toLowerCase();
+      if (isPreviewFallback &&
+          cleanContentType.contains('pdf') &&
+          !lowerName.endsWith('.pdf')) {
+        final dotIdx = safeName.lastIndexOf('.');
+        final base = dotIdx > 0 ? safeName.substring(0, dotIdx) : safeName;
+        return sanitizeDownloadFileName('${base}_预览.pdf') ?? '$base.pdf';
+      }
+      return safeName;
+    }
+
+    Future<(String? saved, bool authExpired)> tryDownloadCandidate(
+      Uri startUri, {
+      required bool isPreviewFallback,
+    }) async {
+      var currentUri = _upgradeZjuHttps(startUri);
+      final redirectCookies = <String, Cookie>{};
+      final zhiyunToken = ZhiyunService.getCachedZhiyunToken();
+
+      for (int hop = 0; hop < 8; hop++) {
+        final req = await httpClient
+            .getUrl(currentUri)
+            .timeout(const Duration(seconds: 15));
+        req.followRedirects = false;
+        final host = currentUri.host.toLowerCase();
+        if (host.contains('classroom.zju.edu.cn') ||
+            host.contains('cmc.zju.edu.cn')) {
+          req.headers.set(HttpHeaders.refererHeader, 'https://classroom.zju.edu.cn/');
+          req.headers.set('Origin', 'https://classroom.zju.edu.cn');
+          if (zhiyunToken != null && zhiyunToken.isNotEmpty) {
+            req.headers.set('Authorization', 'Bearer $zhiyunToken');
+          }
+        } else if (host == 'zju.edu.cn' || host.endsWith('.zju.edu.cn')) {
+          req.headers.set(HttpHeaders.refererHeader, 'https://courses.zju.edu.cn/');
+          if (session != null) {
+            req.cookies.add(session!);
+          }
+        }
+        for (final c in redirectCookies.values) {
+          req.cookies.add(c);
+        }
+
+        final resp = await req.close().timeout(const Duration(seconds: 30));
+        for (final c in resp.cookies) {
+          redirectCookies[c.name] = c;
+        }
+
+        if (resp.isRedirect ||
+            resp.statusCode == HttpStatus.movedPermanently ||
+            resp.statusCode == HttpStatus.found ||
+            resp.statusCode == HttpStatus.seeOther ||
+            resp.statusCode == HttpStatus.temporaryRedirect ||
+            resp.statusCode == HttpStatus.permanentRedirect) {
+          final loc = resp.headers.value(HttpHeaders.locationHeader);
+          await resp.drain();
+          if (loc != null && loc.isNotEmpty) {
+            final nextUri = _upgradeZjuHttps(currentUri.resolve(loc));
+            final nextHost = nextUri.host.toLowerCase();
+            if (nextHost == 'zjuam.zju.edu.cn' ||
+                nextHost == 'identity.zju.edu.cn') {
+              return (null, true);
+            }
+            currentUri = nextUri;
+            continue;
+          }
           break;
         }
-      } catch (e) {
-        debugPrint('downloadCoursewareFile candidate ($urlStr) failed: $e');
+
+        if (resp.statusCode == HttpStatus.unauthorized) {
+          await resp.drain();
+          return (null, true);
+        }
+
+        if (resp.statusCode == HttpStatus.ok ||
+            resp.statusCode == HttpStatus.partialContent) {
+          final contentType =
+              resp.headers.value(HttpHeaders.contentTypeHeader) ?? '';
+          final lowerCt = contentType.toLowerCase();
+          final lowerSafe = safeName.toLowerCase();
+          if (lowerCt.contains('text/html') && !lowerSafe.endsWith('.html')) {
+            await resp.drain();
+            return (null, host.endsWith('.zju.edu.cn'));
+          }
+          if (lowerCt.contains('application/json') &&
+              !lowerSafe.endsWith('.json')) {
+            await resp.drain();
+            break;
+          }
+          final finalFileName =
+              resolveTargetFileName(contentType, isPreviewFallback);
+          onResolvedFileName?.call(finalFileName);
+          final saved = await saveHttpResponseToDirectory(
+            resp,
+            saveDir: saveDir,
+            fileName: finalFileName,
+            mimeType: contentType.split(';').first.trim(),
+            directWritable: directWritable,
+            nativeCopyToDir: nativeCopyToDir,
+          );
+          if (saved != null && saved.isNotEmpty) {
+            return (saved, false);
+          }
+        } else {
+          await resp.drain();
+        }
+        break;
+      }
+      return (null, false);
+    }
+
+    Future<String?> runPass(List<(Uri, bool)> candidates) async {
+      var sawAuthExpired = false;
+      for (final (uri, isPreview) in candidates) {
+        try {
+          final (saved, authExpired) =
+              await tryDownloadCandidate(uri, isPreviewFallback: isPreview);
+          if (saved != null && saved.isNotEmpty) {
+            return saved;
+          }
+          if (authExpired) sawAuthExpired = true;
+        } catch (e) {
+          debugPrint('downloadCoursewareFile candidate ($uri) failed: $e');
+        }
+      }
+      if (sawAuthExpired && !sessionRefreshed) {
+        sessionRefreshed = true;
+        final refreshed = await ensureSession(httpClient, forceRefresh: true);
+        if (refreshed != null) {
+          session = refreshed;
+          for (final (uri, isPreview) in candidates) {
+            try {
+              final (saved, _) =
+                  await tryDownloadCandidate(uri, isPreviewFallback: isPreview);
+              if (saved != null && saved.isNotEmpty) {
+                return saved;
+              }
+            } catch (e) {
+              debugPrint(
+                  'downloadCoursewareFile retry candidate ($uri) failed: $e');
+            }
+          }
+        }
+      }
+      return null;
+    }
+
+    final directCandidates = buildDirectCandidates();
+    final directSaved = await runPass(directCandidates);
+    if (directSaved != null) return directSaved;
+
+    if (effectiveRefId > 0 || item.uploadId > 0) {
+      final previewCandidates = await fetchPreviewCandidates();
+      if (previewCandidates.isNotEmpty) {
+        final previewSaved = await runPass(previewCandidates);
+        if (previewSaved != null) return previewSaved;
       }
     }
+
     return null;
   }
 }
@@ -2177,6 +2535,9 @@ class CoursewareItem {
   final int sizeBytes;
   final int uploadId;
   final int referenceId;
+  final int activityId;
+  final String activityType;
+  final String? fallbackUrl;
   final String? directUrl;
   final String source;
 
@@ -2186,6 +2547,9 @@ class CoursewareItem {
     required this.sizeBytes,
     this.uploadId = 0,
     this.referenceId = 0,
+    this.activityId = 0,
+    this.activityType = '',
+    this.fallbackUrl,
     this.directUrl,
     this.source = '学在浙大',
   });

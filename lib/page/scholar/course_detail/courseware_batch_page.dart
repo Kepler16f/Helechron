@@ -24,6 +24,7 @@ class _ManagedCoursewareEntry {
   final String key;
   final int originalIndex;
   String? localFilePath;
+  String? shareCachePath;
   String? customFileName;
   _CoursewareDownloadStatus status = _CoursewareDownloadStatus.idle;
   String? errorMessage;
@@ -129,29 +130,55 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
   }
 
   Future<String?> _findLocalFile(_ManagedCoursewareEntry entry) async {
+    final recKey = _recordKey(entry.key);
     if (widget.itemsLoader == null || _saveDir.isNotEmpty) {
       try {
-        final rec = await FileDownloadShareHelper.getDownloadRecord(
-          _recordKey(entry.key),
-        );
+        final rec = await FileDownloadShareHelper.getDownloadRecord(recKey);
         if (rec != null) {
           entry.customFileName = rec.fileName;
+          entry.shareCachePath = rec.shareCachePath;
           return rec.savedPath;
         }
       } catch (_) {}
     }
-    if (_saveDir.isNotEmpty &&
-        !_saveDir.startsWith('content://') &&
-        !_saveDir.startsWith('file://')) {
-      final safeName = FileDownloadShareHelper.sanitizeFileName(
-        entry.item.name,
-      );
-      final file = File('$_saveDir/$safeName');
+
+    final candidateDirs = <String>[
+      if (_saveDir.isNotEmpty &&
+          !_saveDir.startsWith('content://') &&
+          !_saveDir.startsWith('file://'))
+        _saveDir,
+    ];
+    if (widget.itemsLoader == null) {
       try {
-        if (await file.exists() && await file.length() > 0) {
-          return file.path;
+        final defaultDir = await FileDownloadShareHelper.resolveDefaultSaveDir();
+        if (defaultDir.isNotEmpty &&
+            !defaultDir.startsWith('content://') &&
+            !defaultDir.startsWith('file://') &&
+            !candidateDirs.contains(defaultDir)) {
+          candidateDirs.add(defaultDir);
         }
       } catch (_) {}
+    }
+
+    final safeName = FileDownloadShareHelper.sanitizeFileName(entry.item.name);
+    final candidateNames = <String>[safeName];
+    if (!safeName.toLowerCase().endsWith('.pdf')) {
+      final dotIdx = safeName.lastIndexOf('.');
+      final stem = dotIdx > 0 ? safeName.substring(0, dotIdx) : safeName;
+      candidateNames.add(
+        FileDownloadShareHelper.sanitizeFileName('${stem}_预览.pdf'),
+      );
+    }
+    for (final dir in candidateDirs) {
+      for (final fileName in candidateNames) {
+        final file = File('$dir/$fileName');
+        try {
+          if (await file.exists() && await file.length() > 0) {
+            entry.customFileName = fileName;
+            return file.path;
+          }
+        } catch (_) {}
+      }
     }
     return null;
   }
@@ -347,6 +374,7 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
             item: entry.item,
             saveDir: effectiveDir,
             customFileName: customFileName ?? entry.item.name,
+            recordKey: _recordKey(entry.key),
           );
       if (!mounted) return result;
 
@@ -356,10 +384,12 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
           savedPath: result.savedPath!,
           fileName: result.fileName,
           mimeType: result.mimeType,
+          shareCachePath: result.shareFile?.path,
         );
         setState(() {
           entry.status = _CoursewareDownloadStatus.done;
           entry.localFilePath = result.savedPath;
+          entry.shareCachePath = result.shareFile?.path;
           entry.customFileName = result.fileName;
         });
         if (showToast) {
@@ -403,6 +433,8 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
     return FileDownloadShareHelper.recoverShareFileFromSavedPath(
       savedPath: entry.localFilePath,
       fileName: fileName,
+      recordKey: _recordKey(entry.key),
+      shareCachePath: entry.shareCachePath,
     );
   }
 
@@ -468,8 +500,7 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
       }
       if (pendingDownload.isEmpty) {
         if (!mounted) return;
-        await FileDownloadShareHelper.shareFilesWithBatchOption(
-          context,
+        await FileDownloadShareHelper.shareFiles(
           shareFiles,
           mimeTypes: shareMimes,
           subject: shareFiles.length == 1
@@ -487,6 +518,7 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
     }
     if (!mounted) return;
     final isSingleTarget = pendingDownload.length == 1;
+    final hasReadyShares = shareAfter && shareFiles.isNotEmpty;
     final saveChoice = await FileDownloadShareHelper.chooseSaveTarget(
       context,
       defaultFileName: isSingleTarget
@@ -500,8 +532,12 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
                 ? '下载并分享（${pendingDownload.length} 个课件）'
                 : '批量下载（${pendingDownload.length} 个课件）'),
       description: isSingleTarget
-          ? null
-          : '待下载 ${pendingDownload.length} 个课件附件，留空保留原文件名，或输入统一前缀',
+          ? (hasReadyShares
+                ? '已选 ${targets.length} 个中有 ${shareFiles.length} 个已下载，将随本课件一并原生分享'
+                : null)
+          : (hasReadyShares
+                ? '已选 ${targets.length} 个中有 ${shareFiles.length} 个已下载将一并分享；待下载 ${pendingDownload.length} 个课件附件，留空保留原文件名或输入前缀'
+                : '待下载 ${pendingDownload.length} 个课件附件，留空保留原文件名，或输入统一前缀'),
       fileNamePlaceholder: isSingleTarget ? '请输入文件名' : '留空保留原文件名（可选前缀）',
       preserveExtension: isSingleTarget,
       allowEmptyFileName: !isSingleTarget,
@@ -596,8 +632,7 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
 
       if (shareAfter) {
         if (shareFiles.isNotEmpty) {
-          await FileDownloadShareHelper.shareFilesWithBatchOption(
-            context,
+          await FileDownloadShareHelper.shareFiles(
             shareFiles,
             mimeTypes: shareMimes,
             subject: shareFiles.length == 1

@@ -451,14 +451,16 @@ class MobileNativeService {
     }
   }
 
-  /// 调用 Android 原生 ACTION_SEND / ACTION_SEND_MULTIPLE 分享面板（含 ClipData 与 FileProvider 授权）
+  /// 调用系统原生分享面板（Android 使用 ACTION_SEND/ACTION_SEND_MULTIPLE，iOS 使用 UIActivityViewController）
   Future<bool> shareFiles(
     List<String> filePaths, {
     List<String>? mimeTypes,
     String? subject,
     String? text,
   }) async {
-    if (!Platform.isAndroid || filePaths.isEmpty) return false;
+    if ((!Platform.isAndroid && !Platform.isIOS) || filePaths.isEmpty) {
+      return false;
+    }
     try {
       final result = await _widgetChannel.invokeMethod<bool>('shareFiles', {
         'paths': filePaths,
@@ -477,7 +479,9 @@ class MobileNativeService {
 
   /// 检查已保存文件是否存在（true=存在，false=明确不存在，null=外部存储受限无法直接探测）
   Future<bool?> checkSavedFileExists(String filePath) async {
-    if (!Platform.isAndroid || filePath.isEmpty) return null;
+    if ((!Platform.isAndroid && !Platform.isIOS) || filePath.isEmpty) {
+      return null;
+    }
     try {
       return await _widgetChannel.invokeMethod<bool?>('checkSavedFileExists', {
         'filePath': filePath,
@@ -489,9 +493,11 @@ class MobileNativeService {
     }
   }
 
-  /// 通过原生 SAF/URI 通道把已保存文件复制到应用分享缓存路径，避免重新网络下载
+  /// 通过原生 SAF/URI/安全作用域通道把已保存文件复制到应用分享缓存路径，避免重新网络下载
   Future<bool> copySavedFileToCache(String filePath, String destPath) async {
-    if (!Platform.isAndroid || filePath.isEmpty || destPath.isEmpty) {
+    if ((!Platform.isAndroid && !Platform.isIOS) ||
+        filePath.isEmpty ||
+        destPath.isEmpty) {
       return false;
     }
     try {

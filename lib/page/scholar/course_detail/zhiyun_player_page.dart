@@ -833,9 +833,21 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
       widget.courseName,
     );
     final safeTitle = FileDownloadShareHelper.sanitizeFileName(_currentTitle);
+    final sid = _currentSubId?.trim() ?? '';
+    final recordKey = sid.isNotEmpty
+        ? FileDownloadShareHelper.zhiyunLessonRecordKey(sid, isSubtitle: false)
+        : '$_recordBase|zip';
+    final aliases = FileDownloadShareHelper.zhiyunLessonRecordAliases(
+      subId: sid,
+      courseId: widget.courseId,
+      courseName: widget.courseName,
+      title: _currentTitle,
+      isSubtitle: false,
+    );
     return AelDownloadShareBar(
-      key: ValueKey('${_recordBase}|zip'),
-      recordKey: '${_recordBase}|zip',
+      key: ValueKey(recordKey),
+      recordKey: recordKey,
+      aliasRecordKeys: aliases,
       defaultFileName: '${safeCourse}_${safeTitle}_切片课件.zip',
       mimeType: 'application/zip',
       title: '切片课件压缩包',
@@ -908,9 +920,21 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
       widget.courseName,
     );
     final safeTitle = FileDownloadShareHelper.sanitizeFileName(_currentTitle);
+    final sid = _currentSubId?.trim() ?? '';
+    final recordKey = sid.isNotEmpty
+        ? FileDownloadShareHelper.zhiyunLessonRecordKey(sid, isSubtitle: true)
+        : '$_recordBase|txt';
+    final aliases = FileDownloadShareHelper.zhiyunLessonRecordAliases(
+      subId: sid,
+      courseId: widget.courseId,
+      courseName: widget.courseName,
+      title: _currentTitle,
+      isSubtitle: true,
+    );
     return AelDownloadShareBar(
-      key: ValueKey('${_recordBase}|txt'),
-      recordKey: '${_recordBase}|txt',
+      key: ValueKey(recordKey),
+      recordKey: recordKey,
+      aliasRecordKeys: aliases,
       defaultFileName: '${safeCourse}_${safeTitle}_语音字幕.txt',
       mimeType: 'text/plain',
       title: '语音字幕',

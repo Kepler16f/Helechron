@@ -30,6 +30,7 @@ class _GeneratedLessonResource {
   final List<ZhiyunPptSlide>? slides;
   final int charCount;
   String? localFilePath;
+  String? shareCachePath;
   String? customFileName;
   _LessonDownloadStatus status = _LessonDownloadStatus.idle;
   String? progressText;
@@ -134,7 +135,19 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
       _isSubtitleMode ? colors.primary : colors.info;
 
   String _recordKey(_GeneratedLessonResource lesson) =>
-      'batch|${_resolvedCourseId ?? widget.course.name}|${_isSubtitleMode ? 'txt' : 'zip'}|${lesson.subId}';
+      FileDownloadShareHelper.zhiyunLessonRecordKey(
+        lesson.subId,
+        isSubtitle: _isSubtitleMode,
+      );
+
+  List<String> _recordAliases(_GeneratedLessonResource lesson) =>
+      FileDownloadShareHelper.zhiyunLessonRecordAliases(
+        subId: lesson.subId,
+        courseId: _resolvedCourseId,
+        courseName: widget.course.name,
+        title: lesson.title,
+        isSubtitle: _isSubtitleMode,
+      );
 
   @override
   void initState() {
@@ -177,6 +190,7 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
   String _buildFileName(
     _GeneratedLessonResource lesson, {
     String? customPrefix,
+    bool includeDateTag = true,
   }) {
     final safeCourse =
         (customPrefix != null && customPrefix.trim().isNotEmpty
@@ -188,7 +202,8 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
         .replaceAll(RegExp(r'[\\/:*?"<>|\r\n]'), '_')
         .trim();
     final dateTag = lesson.dateCompact;
-    final includeDate = dateTag.isNotEmpty && !safeTitle.contains(dateTag);
+    final includeDate =
+        includeDateTag && dateTag.isNotEmpty && !safeTitle.contains(dateTag);
     final baseName = includeDate
         ? '${safeCourse}_${dateTag}_$safeTitle'
         : '${safeCourse}_$safeTitle';
@@ -197,23 +212,46 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
 
   Future<String?> _findLocalFile(_GeneratedLessonResource lesson) async {
     try {
-      final rec = await FileDownloadShareHelper.getDownloadRecord(
-        _recordKey(lesson),
+      final rec = await FileDownloadShareHelper.getDownloadRecordAny(
+        _recordAliases(lesson),
       );
       if (rec != null) {
         lesson.customFileName = rec.fileName;
+        lesson.shareCachePath = rec.shareCachePath;
         return rec.savedPath;
       }
     } catch (_) {}
-    if (_saveDir.isNotEmpty &&
-        !_saveDir.startsWith('content://') &&
-        !_saveDir.startsWith('file://')) {
-      try {
-        final file = File('$_saveDir/${_buildFileName(lesson)}');
-        if (await file.exists() && await file.length() > 0) {
-          return file.path;
-        }
-      } catch (_) {}
+
+    final candidateDirs = <String>[
+      if (_saveDir.isNotEmpty &&
+          !_saveDir.startsWith('content://') &&
+          !_saveDir.startsWith('file://'))
+        _saveDir,
+    ];
+    try {
+      final defaultDir = await FileDownloadShareHelper.resolveDefaultSaveDir();
+      if (defaultDir.isNotEmpty &&
+          !defaultDir.startsWith('content://') &&
+          !defaultDir.startsWith('file://') &&
+          !candidateDirs.contains(defaultDir)) {
+        candidateDirs.add(defaultDir);
+      }
+    } catch (_) {}
+
+    final candidateNames = <String>[
+      _buildFileName(lesson),
+      _buildFileName(lesson, includeDateTag: false),
+    ];
+    for (final dir in candidateDirs) {
+      for (final fileName in candidateNames) {
+        try {
+          final file = File('$dir/$fileName');
+          if (await file.exists() && await file.length() > 0) {
+            lesson.customFileName = fileName;
+            return file.path;
+          }
+        } catch (_) {}
+      }
     }
     return null;
   }
@@ -524,10 +562,12 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
           savedPath: result.savedPath!,
           fileName: result.fileName,
           mimeType: result.mimeType,
+          shareCachePath: result.shareFile?.path,
         );
         setState(() {
           lesson.status = _LessonDownloadStatus.done;
           lesson.localFilePath = result.savedPath;
+          lesson.shareCachePath = result.shareFile?.path;
           lesson.customFileName = result.fileName;
           lesson.progressText = null;
         });
@@ -642,6 +682,7 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
         targetDir: targetDir,
         fileName: fileName,
         mimeType: 'text/plain',
+        recordKey: _recordKey(lesson),
       );
     } finally {
       try {
@@ -758,6 +799,7 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
         targetDir: targetDir,
         fileName: fileName,
         mimeType: 'application/zip',
+        recordKey: _recordKey(lesson),
       );
     } finally {
       try {
@@ -770,10 +812,80 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
     _GeneratedLessonResource lesson,
   ) async {
     final fileName = lesson.customFileName ?? _buildFileName(lesson);
-    return FileDownloadShareHelper.recoverShareFileFromSavedPath(
+    final found = await FileDownloadShareHelper.recoverShareFileFromSavedPath(
       savedPath: lesson.localFilePath,
       fileName: fileName,
+      recordKey: _recordKey(lesson),
+      shareCachePath: lesson.shareCachePath,
     );
+    if (found != null) return found;
+
+    // 兼容历史版本下载到其他目录/旧 key 的持久化副本恢复
+    for (final alias in _recordAliases(lesson)) {
+      if (alias == _recordKey(lesson)) continue;
+      final aliasFound =
+          await FileDownloadShareHelper.recoverShareFileFromSavedPath(
+            savedPath: lesson.localFilePath,
+            fileName: fileName,
+            recordKey: alias,
+            shareCachePath: lesson.shareCachePath,
+          );
+      if (aliasFound != null) return aliasFound;
+    }
+
+    final noDateName = _buildFileName(lesson, includeDateTag: false);
+    if (noDateName != fileName) {
+      final altFound =
+          await FileDownloadShareHelper.recoverShareFileFromSavedPath(
+            savedPath: lesson.localFilePath,
+            fileName: noDateName,
+            recordKey: _recordKey(lesson),
+          );
+      if (altFound != null) return altFound;
+    }
+    return null;
+  }
+
+  Future<File?> _ensureShareCopyForDownloadedLesson(
+    _GeneratedLessonResource lesson,
+  ) async {
+    final existing = await _resolveExistingShareFile(lesson);
+    if (existing != null) return existing;
+    if (lesson.localFilePath == null) return null;
+
+    // 已标记为「已下载」但外部目录因重启权限受限且缺乏持久化副本时，自动在应用内补充持久化分享副本，
+    // 不将该课节误归类为“待下载”打断分享。
+    final fileName = lesson.customFileName ?? _buildFileName(lesson);
+    File? tempFile;
+    try {
+      tempFile = _isSubtitleMode
+          ? await _writeSubtitleTempFile(lesson)
+          : await _buildPptTempZip(lesson);
+      final cached = await FileDownloadShareHelper.prepareShareCacheFile(
+        fileName,
+        sourceFile: tempFile,
+        recordKey: _recordKey(lesson),
+      );
+      if (cached != null) {
+        lesson.shareCachePath = cached.path;
+        await FileDownloadShareHelper.saveDownloadRecord(
+          _recordKey(lesson),
+          savedPath: lesson.localFilePath!,
+          fileName: fileName,
+          mimeType: _isSubtitleMode ? 'text/plain' : 'application/zip',
+          shareCachePath: cached.path,
+        );
+      }
+      return cached;
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        if (tempFile != null && await tempFile.exists()) {
+          await tempFile.delete();
+        }
+      } catch (_) {}
+    }
   }
 
   Future<void> _downloadSelectedLessons({required bool shareAfter}) async {
@@ -790,7 +902,9 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
 
     if (shareAfter) {
       for (final lesson in targets) {
-        final existing = await _resolveExistingShareFile(lesson);
+        final existing = lesson.localFilePath != null
+            ? await _ensureShareCopyForDownloadedLesson(lesson)
+            : await _resolveExistingShareFile(lesson);
         if (existing != null) {
           shareFiles.add(existing);
           shareMimes.add(_isSubtitleMode ? 'text/plain' : 'application/zip');
@@ -800,8 +914,7 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
       }
       if (pendingDownload.isEmpty) {
         if (!mounted) return;
-        await FileDownloadShareHelper.shareFilesWithBatchOption(
-          context,
+        await FileDownloadShareHelper.shareFiles(
           shareFiles,
           mimeTypes: shareMimes,
           subject: shareFiles.length == 1
@@ -819,6 +932,7 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
     }
     if (!mounted) return;
     final isSingleTarget = pendingDownload.length == 1;
+    final hasReadyShares = shareAfter && shareFiles.isNotEmpty;
     final saveChoice = await FileDownloadShareHelper.chooseSaveTarget(
       context,
       defaultFileName: isSingleTarget
@@ -834,8 +948,12 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
                 ? '下载并分享（${pendingDownload.length} 节）'
                 : '批量下载（${pendingDownload.length} 节）'),
       description: isSingleTarget
-          ? null
-          : '待下载 ${pendingDownload.length} 节${_isSubtitleMode ? "语音字幕 (.txt)" : "切片课件 (.zip)"}，可修改统一文件名前缀',
+          ? (hasReadyShares
+                ? '已选 ${targets.length} 节中有 ${shareFiles.length} 节已下载，将随本节一并原生分享'
+                : null)
+          : (hasReadyShares
+                ? '已选 ${targets.length} 节中有 ${shareFiles.length} 节已下载将一并分享；待下载 ${pendingDownload.length} 节${_isSubtitleMode ? "语音字幕 (.txt)" : "切片课件 (.zip)"}，可修改统一前缀'
+                : '待下载 ${pendingDownload.length} 节${_isSubtitleMode ? "语音字幕 (.txt)" : "切片课件 (.zip)"}，可修改统一文件名前缀'),
       fileNamePlaceholder: isSingleTarget ? '请输入文件名' : '请输入统一文件名前缀',
       preserveExtension: isSingleTarget,
       confirmHint: shareAfter ? null : '仅下载保存，不会触发分享：',
@@ -930,8 +1048,7 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
 
       if (shareAfter) {
         if (shareFiles.isNotEmpty) {
-          await FileDownloadShareHelper.shareFilesWithBatchOption(
-            context,
+          await FileDownloadShareHelper.shareFiles(
             shareFiles,
             mimeTypes: shareMimes,
             subject: shareFiles.length == 1

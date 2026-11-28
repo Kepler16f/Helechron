@@ -13,6 +13,7 @@ class AelDownloadShareBar extends StatefulWidget {
   const AelDownloadShareBar({
     super.key,
     required this.recordKey,
+    this.aliasRecordKeys,
     required this.defaultFileName,
     required this.mimeType,
     required this.writeTemp,
@@ -22,6 +23,7 @@ class AelDownloadShareBar extends StatefulWidget {
   });
 
   final String recordKey;
+  final List<String>? aliasRecordKeys;
   final String defaultFileName;
   final String mimeType;
   final Future<bool> Function(File tempFile) writeTemp;
@@ -50,7 +52,11 @@ class _AelDownloadShareBarState extends State<AelDownloadShareBar> {
   }
 
   Future<void> _refresh() async {
-    final r = await FileDownloadShareHelper.getDownloadRecord(widget.recordKey);
+    final keys = <String>[
+      widget.recordKey,
+      if (widget.aliasRecordKeys != null) ...widget.aliasRecordKeys!,
+    ];
+    final r = await FileDownloadShareHelper.getDownloadRecordAny(keys);
     if (mounted) setState(() => _downloaded = r != null);
   }
 
@@ -61,6 +67,7 @@ class _AelDownloadShareBarState extends State<AelDownloadShareBar> {
       await FileDownloadShareHelper.exportFile(
         context,
         recordKey: widget.recordKey,
+        aliasRecordKeys: widget.aliasRecordKeys,
         defaultFileName: widget.defaultFileName,
         mimeType: widget.mimeType,
         writeTemp: widget.writeTemp,

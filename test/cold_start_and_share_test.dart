@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -19,6 +21,7 @@ import 'package:celechron/model/semester.dart';
 import 'package:celechron/page/scholar/course_detail/courseware_batch_page.dart';
 import 'package:celechron/page/scholar/scholar_view.dart';
 import 'package:celechron/services/file_download_share_helper.dart';
+import 'package:celechron/services/secure_storage_service.dart';
 
 Widget _wrapApp(Widget child) {
   final bundle = AelThemeEngine.resolve(
@@ -451,7 +454,7 @@ void main() {
   );
 
   testWidgets(
-    'shareFilesWithBatchOption offers merged .txt and ZIP for multiple subtitles and shares all',
+    'shareFilesWithBatchOption directly invokes native multi-file share with ALL files',
     (tester) async {
       final tempDir = Directory.systemTemp.createTempSync(
         'helechron_batch_sheet_',
@@ -498,36 +501,19 @@ void main() {
         );
         await tester.pump();
         await tester.tap(find.text('触发批量分享'));
-        for (var i = 0; i < 15; i++) {
-          await tester.pump(const Duration(milliseconds: 40));
+        for (var i = 0; i < 30; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
           await tester.runAsync(() async {
-            await Future<void>.delayed(const Duration(milliseconds: 15));
-          });
-          if (find.text('分享 2 个文件').evaluate().isNotEmpty) break;
-        }
-        await tester.pumpAndSettle();
-
-        expect(find.text('分享 2 个文件'), findsOneWidget);
-        expect(find.text('合并为单个 .txt 分享（推荐，含全部 2 节）'), findsOneWidget);
-        expect(find.text('打包为 ZIP 分享（保留各节独立文件）'), findsOneWidget);
-        expect(find.text('直接多文件分享（共 2 个文件）'), findsOneWidget);
-
-        await tester.tap(find.text('合并为单个 .txt 分享（推荐，含全部 2 节）'));
-        await tester.pumpAndSettle();
-        for (var i = 0; i < 60; i++) {
-          await tester.pump(const Duration(milliseconds: 30));
-          await tester.runAsync(() async {
-            await Future<void>.delayed(const Duration(milliseconds: 25));
+            await Future<void>.delayed(const Duration(milliseconds: 10));
           });
           if (shareResult != null) break;
         }
+        expect(find.text('分享 2 个文件'), findsNothing);
         expect(shareResult, isTrue);
         expect(sharedPaths, isNotNull);
-        expect(sharedPaths!.length, equals(1));
-        final mergedOut = File('${sharedPaths!.first}');
-        final mergedContent = mergedOut.readAsStringSync();
-        expect(mergedContent, contains('字幕一'));
-        expect(mergedContent, contains('字幕二'));
+        expect(sharedPaths!.length, equals(2));
+        expect(sharedPaths, contains(sub1.path));
+        expect(sharedPaths, contains(sub2.path));
       } finally {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(pathProviderChannel, null);
@@ -542,4 +528,318 @@ void main() {
       }
     },
   );
+
+  test(
+    'Zhiyun lesson download records unify batch and player keys and persist share store recovery',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'helechron_zhiyun_rec_',
+      );
+      final recordsPath = '${tempDir.path}/download_records.json';
+      FileDownloadShareHelper.setRecordsFilePathForTest(recordsPath);
+
+      const pathProviderChannel = MethodChannel(
+        'plugins.flutter.io/path_provider',
+      );
+      const nativeChannel = MethodChannel('top.celechron.helechron/native');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(pathProviderChannel, (call) async {
+            return tempDir.path;
+          });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nativeChannel, (call) async {
+            if (call.method == 'checkSavedFileExists') return null;
+            return null;
+          });
+
+      try {
+        final srcFile = File('${tempDir.path}/source.txt')
+          ..writeAsStringSync('[00:01] 讲课内容');
+        final canonicalKey = FileDownloadShareHelper.zhiyunLessonRecordKey(
+          'sub_999',
+          isSubtitle: true,
+        );
+        final cached = await FileDownloadShareHelper.prepareShareCacheFile(
+          '高数_20261128_第一讲_语音字幕.txt',
+          sourceFile: srcFile,
+          recordKey: canonicalKey,
+        );
+        expect(cached, isNotNull);
+        expect(cached!.existsSync(), isTrue);
+
+        // Save under legacy player key and verify batch aliases can still recognize & recover it
+        await FileDownloadShareHelper.saveDownloadRecord(
+          'cid_100|sub_999|txt',
+          savedPath: '/storage/Users/currentUser/Download/第一讲.txt',
+          fileName: '高数_20261128_第一讲_语音字幕.txt',
+          mimeType: 'text/plain',
+          shareCachePath: cached.path,
+        );
+
+        // Simulate cold restart
+        FileDownloadShareHelper.setRecordsFilePathForTest(recordsPath);
+        await srcFile.delete();
+
+        final aliases = FileDownloadShareHelper.zhiyunLessonRecordAliases(
+          subId: 'sub_999',
+          courseId: 'cid_100',
+          courseName: '高等数学',
+          title: '第一讲',
+          isSubtitle: true,
+        );
+        final matched = await FileDownloadShareHelper.getDownloadRecordAny(
+          aliases,
+        );
+        expect(matched, isNotNull);
+        expect(matched!.fileName, equals('高数_20261128_第一讲_语音字幕.txt'));
+
+        final recovered =
+            await FileDownloadShareHelper.recoverShareFileFromSavedPath(
+              savedPath: matched.savedPath,
+              fileName: matched.fileName,
+              recordKey: matched.recordKey,
+              shareCachePath: matched.shareCachePath,
+            );
+        expect(recovered, isNotNull);
+        expect(await recovered!.readAsString(), equals('[00:01] 讲课内容'));
+      } finally {
+        FileDownloadShareHelper.setRecordsFilePathForTest(null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(pathProviderChannel, null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(nativeChannel, null);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    },
+  );
+
+  test(
+    'Courses.downloadCoursewareFile handles HTML rejection, refer_id blob, and preview=true PDF fallback',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final tempDir = await Directory.systemTemp.createTemp(
+        'helechron_cw_dl_',
+      );
+      final client = _FakeCoursewareHttpClient((uri) {
+        final full = uri.toString();
+        if (full == 'https://courses.zju.edu.cn/html-login') {
+          return _FakeHttpResponse(
+            statusCode: HttpStatus.ok,
+            contentType: 'text/html; charset=utf-8',
+            bytes: utf8.encode('<html>login required</html>'),
+          );
+        }
+        if (full == 'https://courses.zju.edu.cn/redirect-cw') {
+          return _FakeHttpResponse(
+            statusCode: HttpStatus.found,
+            location: '/blob-cw',
+            bytes: const [],
+          );
+        }
+        if (full == 'https://courses.zju.edu.cn/blob-cw') {
+          return _FakeHttpResponse(
+            statusCode: HttpStatus.ok,
+            contentType: 'application/pdf',
+            bytes: [0x25, 0x50, 0x44, 0x46, 0x2D, 0x31, 0x2E, 0x34],
+          );
+        }
+        if (full ==
+            'https://courses.zju.edu.cn/api/uploads/55/blob?refer_id=88&refer_type=learning_activity') {
+          return _FakeHttpResponse(
+            statusCode: HttpStatus.ok,
+            contentType: 'application/pdf',
+            bytes: [0x25, 0x50, 0x44, 0x46, 0x2D, 0x4F, 0x4B],
+          );
+        }
+        if (full ==
+            'https://courses.zju.edu.cn/api/uploads/reference/document/42/url?preview=true') {
+          return _FakeHttpResponse(
+            statusCode: HttpStatus.ok,
+            contentType: 'application/json',
+            bytes: utf8.encode('{"url": "/preview/converted.pdf"}'),
+          );
+        }
+        if (full == 'https://courses.zju.edu.cn/preview/converted.pdf') {
+          return _FakeHttpResponse(
+            statusCode: HttpStatus.ok,
+            contentType: 'application/pdf',
+            bytes: [0x25, 0x50, 0x44, 0x46, 0x2D, 0x50, 0x52, 0x45, 0x56],
+          );
+        }
+        return _FakeHttpResponse(
+          statusCode: HttpStatus.forbidden,
+          bytes: const [],
+        );
+      });
+
+      try {
+        // 1. HTML error rejected, redirect fallback succeeds
+        const item1 = CoursewareItem(
+          name: '第01讲课件.pdf',
+          sectionTitle: '第一章',
+          sizeBytes: 8,
+          directUrl: 'https://courses.zju.edu.cn/html-login',
+          fallbackUrl: 'https://courses.zju.edu.cn/redirect-cw',
+        );
+        final saved1 = await Courses.downloadCoursewareFile(
+          client,
+          item: item1,
+          saveDir: tempDir.path,
+        );
+        expect(saved1, isNotNull);
+        expect(File(saved1!).existsSync(), isTrue);
+        expect(File(saved1).lengthSync(), equals(8));
+
+        // 2. Upload without reference_id downloads via refer_id=88&refer_type=learning_activity
+        const item2 = CoursewareItem(
+          name: '排程原档.pdf',
+          sectionTitle: '作业资料',
+          sizeBytes: 7,
+          uploadId: 55,
+          activityId: 88,
+          activityType: 'homework',
+        );
+        final saved2 = await Courses.downloadCoursewareFile(
+          client,
+          item: item2,
+          saveDir: tempDir.path,
+        );
+        expect(saved2, isNotNull);
+        expect(File(saved2!).lengthSync(), equals(7));
+
+        // 3. Preview-only PPTX resolves relative preview=true URL and updates filename to _预览.pdf
+        const item3 = CoursewareItem(
+          name: '第二章课件.pptx',
+          sectionTitle: '第二章',
+          sizeBytes: 9,
+          uploadId: 10,
+          referenceId: 42,
+          activityId: 77,
+          activityType: 'learning',
+        );
+        String? resolvedName;
+        final saved3 = await Courses.downloadCoursewareFile(
+          client,
+          item: item3,
+          saveDir: tempDir.path,
+          onResolvedFileName: (name) => resolvedName = name,
+        );
+        expect(saved3, isNotNull);
+        expect(resolvedName, equals('第二章课件_预览.pdf'));
+        expect(saved3!.endsWith('第二章课件_预览.pdf'), isTrue);
+        expect(File(saved3).lengthSync(), equals(9));
+      } finally {
+        client.close(force: true);
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    },
+  );
+}
+
+class _FakeHttpResponse {
+  final int statusCode;
+  final String contentType;
+  final String? location;
+  final List<int> bytes;
+
+  _FakeHttpResponse({
+    required this.statusCode,
+    this.contentType = 'application/octet-stream',
+    this.location,
+    required this.bytes,
+  });
+}
+
+class _FakeCoursewareHttpClient implements HttpClient {
+  final _FakeHttpResponse Function(Uri uri) handler;
+
+  _FakeCoursewareHttpClient(this.handler);
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async =>
+      _FakeHttpClientRequest(url, handler);
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeHttpClientRequest implements HttpClientRequest {
+  @override
+  final Uri uri;
+  final _FakeHttpResponse Function(Uri uri) handler;
+  @override
+  final List<Cookie> cookies = <Cookie>[];
+  @override
+  final HttpHeaders headers = _FakeHttpHeaders();
+  @override
+  bool followRedirects = true;
+
+  _FakeHttpClientRequest(this.uri, this.handler);
+
+  @override
+  Future<HttpClientResponse> close() async =>
+      _FakeHttpClientResponse(handler(uri));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeHttpClientResponse extends StreamView<List<int>>
+    implements HttpClientResponse {
+  @override
+  final int statusCode;
+  @override
+  final HttpHeaders headers;
+  @override
+  final List<Cookie> cookies = const <Cookie>[];
+  final int _length;
+
+  _FakeHttpClientResponse(_FakeHttpResponse raw)
+    : statusCode = raw.statusCode,
+      headers = _FakeHttpHeaders({
+        HttpHeaders.contentTypeHeader: raw.contentType,
+        if (raw.location != null) HttpHeaders.locationHeader: raw.location!,
+      }),
+      _length = raw.bytes.length,
+      super(Stream<List<int>>.fromIterable([raw.bytes]));
+
+  @override
+  int get contentLength => _length;
+
+  @override
+  bool get isRedirect =>
+      statusCode == HttpStatus.movedPermanently ||
+      statusCode == HttpStatus.found ||
+      statusCode == HttpStatus.seeOther ||
+      statusCode == HttpStatus.temporaryRedirect ||
+      statusCode == HttpStatus.permanentRedirect;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeHttpHeaders implements HttpHeaders {
+  final Map<String, String> _map = <String, String>{};
+
+  _FakeHttpHeaders([Map<String, String> initial = const {}]) {
+    initial.forEach((k, v) => _map[k.toLowerCase()] = v);
+  }
+
+  @override
+  String? value(String name) => _map[name.toLowerCase()];
+
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    _map[name.toLowerCase()] = value.toString();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }

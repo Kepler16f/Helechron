@@ -676,21 +676,42 @@ export default class EntryAbility extends FlutterAbility {
         return;
       }
 
-      let shareData: systemShare.SharedData | null = null;
-      let recordCount = 0;
+      const resolvedRecords: Array<systemShare.SharedRecord> = [];
 
-      for (const rawPath of paths) {
+      for (let i = 0; i < paths.length; i++) {
+        const rawPath = paths[i];
         if (!rawPath || rawPath.length === 0) {
           continue;
         }
-        let uri = rawPath;
-        if (rawPath.indexOf('file://') !== 0) {
-          uri = rawPath.indexOf('/storage/Users/') === 0
-            ? `file://docs${rawPath}`
-            : fileUri.getUriFromPath(rawPath);
-        }
         const slashIdx = rawPath.lastIndexOf('/');
         const fileName = slashIdx >= 0 ? rawPath.substring(slashIdx + 1) : rawPath;
+
+        // 公共目录 /storage/Users/... 先尝试复制到应用沙盒 cache 子目录，确保 ShareKit 跨应用临时读取权限可靠生效
+        let sandboxPath = rawPath;
+        if (rawPath.indexOf('/storage/Users/') === 0) {
+          try {
+            const shareCacheDir = `${this.context.cacheDir}/ohos_share_batch_${i}`;
+            try {
+              fileIo.mkdirSync(shareCacheDir);
+            } catch (_) {
+              // ignore if exists
+            }
+            const safeLeaf = fileName.length > 0 ? fileName : `file_${i}`;
+            const staged = `${shareCacheDir}/${safeLeaf}`;
+            await this.streamCopyFile(`file://docs${rawPath}`, staged);
+            sandboxPath = staged;
+          } catch (stageErr) {
+            hilog.warn(DOMAIN, TAG, `shareFiles stage external copy failed: ${JSON.stringify(stageErr)}`);
+          }
+        }
+
+        let uri = sandboxPath;
+        if (sandboxPath.indexOf('file://') !== 0) {
+          uri = sandboxPath.indexOf('/storage/Users/') === 0
+            ? `file://docs${sandboxPath}`
+            : fileUri.getUriFromPath(sandboxPath);
+        }
+
         const dotIdx = fileName.lastIndexOf('.');
         const ext = dotIdx >= 0 ? fileName.substring(dotIdx).toLowerCase() : '';
 
@@ -699,7 +720,10 @@ export default class EntryAbility extends FlutterAbility {
           try {
             const detected = utd.getUniformDataTypeByFilenameExtension(ext, utd.UniformDataType.FILE);
             if (detected && detected.length > 0 && detected.indexOf('flex.') !== 0) {
-              utdTypeId = detected;
+              const typeDesc = utd.getTypeDescriptor(detected);
+              if (typeDesc && typeDesc.belongsTo(utd.UniformDataType.FILE)) {
+                utdTypeId = detected;
+              }
             }
           } catch (utdErr) {
             hilog.warn(DOMAIN, TAG, `shareFiles UTD lookup failed for ${ext}: ${JSON.stringify(utdErr)}`);
@@ -707,34 +731,69 @@ export default class EntryAbility extends FlutterAbility {
           }
         }
 
-        const record: systemShare.SharedRecord = {
+        resolvedRecords.push({
           utd: utdTypeId,
           uri: uri,
           title: fileName.length > 0 ? fileName : (subject.length > 0 ? subject : '课件文件')
-        };
-
-        if (shareData === null) {
-          shareData = new systemShare.SharedData(record);
-        } else {
-          shareData.addRecord(record);
-        }
-        recordCount++;
+        });
       }
 
-      if (shareData === null || recordCount === 0) {
+      if (resolvedRecords.length === 0) {
         result.success(false);
         return;
       }
 
-      hilog.info(DOMAIN, TAG, `shareFiles: launching ShareController with recordCount=${recordCount}`);
-      const controller = new systemShare.ShareController(shareData);
-      await controller.show(this.context, {
-        selectionMode: recordCount > 1
-          ? systemShare.SelectionMode.BATCH
-          : systemShare.SelectionMode.SINGLE,
-        previewMode: systemShare.SharePreviewMode.DETAIL
-      });
-      result.success(true);
+      const buildShareData = (forceGenericFileUtd: boolean): systemShare.SharedData => {
+        const firstRec: systemShare.SharedRecord = forceGenericFileUtd
+          ? {
+              utd: utd.UniformDataType.FILE,
+              uri: resolvedRecords[0].uri,
+              title: resolvedRecords[0].title
+            }
+          : resolvedRecords[0];
+        const data = new systemShare.SharedData(firstRec);
+        for (let i = 1; i < resolvedRecords.length; i++) {
+          const itemRec: systemShare.SharedRecord = forceGenericFileUtd
+            ? {
+                utd: utd.UniformDataType.FILE,
+                uri: resolvedRecords[i].uri,
+                title: resolvedRecords[i].title
+              }
+            : resolvedRecords[i];
+          data.addRecord(itemRec);
+        }
+        return data;
+      };
+
+      const isBatch = resolvedRecords.length > 1;
+      hilog.info(DOMAIN, TAG, `shareFiles: launching ShareController with recordCount=${resolvedRecords.length}, isBatch=${isBatch}`);
+
+      try {
+        const controller = new systemShare.ShareController(buildShareData(false));
+        await controller.show(this.context, {
+          selectionMode: isBatch ? systemShare.SelectionMode.BATCH : systemShare.SelectionMode.SINGLE,
+          previewMode: isBatch ? systemShare.SharePreviewMode.DEFAULT : systemShare.SharePreviewMode.DETAIL
+        });
+        result.success(true);
+        return;
+      } catch (primaryErr) {
+        hilog.warn(DOMAIN, TAG, `shareFiles primary show failed: ${JSON.stringify(primaryErr)}`);
+        if (isBatch) {
+          try {
+            // 若某些特定后缀的 UTD 在 BATCH 模式下触发 1003702001，回退统一使用 general.file 类型继续多文件批量分享
+            const fallbackController = new systemShare.ShareController(buildShareData(true));
+            await fallbackController.show(this.context, {
+              selectionMode: systemShare.SelectionMode.BATCH,
+              previewMode: systemShare.SharePreviewMode.DEFAULT
+            });
+            result.success(true);
+            return;
+          } catch (batchErr) {
+            hilog.error(DOMAIN, TAG, `shareFiles uniform-FILE BATCH fallback failed: ${JSON.stringify(batchErr)}`);
+          }
+        }
+      }
+      result.success(false);
     } catch (err) {
       hilog.error(DOMAIN, TAG, `shareFiles failed: ${JSON.stringify(err)}`);
       result.success(false);

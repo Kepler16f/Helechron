@@ -494,7 +494,8 @@ class MainActivity : FlutterActivity() {
         return try {
             androidx.core.content.FileProvider.getUriForFile(context, authority, file)
         } catch (_: Exception) {
-            val cacheDir = File(context.cacheDir, "celechron_share_native")
+            val hash = Integer.toHexString((file.parent ?: file.absolutePath).hashCode())
+            val cacheDir = File(File(context.cacheDir, "celechron_share_native"), hash)
             if (!cacheDir.exists()) cacheDir.mkdirs()
             val target = File(cacheDir, file.name)
             if (file.canonicalPath != target.canonicalPath) {
@@ -504,15 +505,39 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun resolveSafDocumentUri(filePath: String): String {
+        val fileUriMap = loadJsonStringMap(PREF_FILE_URI_MAP)
+        if (fileUriMap.has(filePath)) {
+            val mapped = fileUriMap.optString(filePath, "")
+            if (mapped.startsWith("content://")) return mapped
+        }
+        val dirMap = loadJsonStringMap(PREF_DIR_URI_MAP)
+        val sepIdx = filePath.lastIndexOf('/')
+        if (sepIdx > 0) {
+            val parentDir = filePath.substring(0, sepIdx)
+            val fileName = filePath.substring(sepIdx + 1)
+            val treeStr = dirMap.optString(parentDir, "")
+            if (treeStr.startsWith("content://") && fileName.isNotEmpty()) {
+                val treeUri = Uri.parse(treeStr)
+                val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+                val found = findExistingChildDocumentUri(treeUri, treeDocId, fileName)
+                if (found != null) {
+                    val foundStr = found.toString()
+                    saveJsonStringMapEntry(PREF_FILE_URI_MAP, filePath, foundStr)
+                    return foundStr
+                }
+            }
+        }
+        return ""
+    }
+
     private fun checkSavedFileExists(filePath: String): Boolean? {
         if (filePath.isBlank()) return false
         return try {
-            val fileUriMap = loadJsonStringMap(PREF_FILE_URI_MAP)
-            val mapped = if (fileUriMap.has(filePath)) fileUriMap.optString(filePath, "") else ""
-            val uriStr = when {
-                filePath.startsWith("content://") -> filePath
-                mapped.startsWith("content://") -> mapped
-                else -> ""
+            val uriStr = if (filePath.startsWith("content://")) {
+                filePath
+            } else {
+                resolveSafDocumentUri(filePath)
             }
             if (uriStr.isNotEmpty()) {
                 val uri = Uri.parse(uriStr)
@@ -555,12 +580,10 @@ class MainActivity : FlutterActivity() {
             val ok = try {
                 val destFile = File(destPath)
                 destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
-                val fileUriMap = loadJsonStringMap(PREF_FILE_URI_MAP)
-                val mapped = if (fileUriMap.has(filePath)) fileUriMap.optString(filePath, "") else ""
-                val uriStr = when {
-                    filePath.startsWith("content://") -> filePath
-                    mapped.startsWith("content://") -> mapped
-                    else -> ""
+                val uriStr = if (filePath.startsWith("content://")) {
+                    filePath
+                } else {
+                    resolveSafDocumentUri(filePath)
                 }
                 if (uriStr.isNotEmpty()) {
                     val uri = Uri.parse(uriStr)
@@ -617,6 +640,12 @@ class MainActivity : FlutterActivity() {
             }
             if (uris.isEmpty()) return false
 
+            val distinctMimes = resolvedMimes
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .toTypedArray()
+
             val resolvedType = if (uris.size == 1) {
                 resolvedMimes.firstOrNull() ?: "*/*"
             } else {
@@ -637,11 +666,6 @@ class MainActivity : FlutterActivity() {
                     putExtra(Intent.EXTRA_STREAM, uris.first())
                 }
             } else {
-                val distinctMimes = resolvedMimes
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .distinct()
-                    .toTypedArray()
                 Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                     type = resolvedType
                     if (distinctMimes.isNotEmpty()) {
@@ -651,10 +675,10 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
-            val clip = ClipData.newUri(
-                contentResolver,
-                subject.ifBlank { "shared_files" },
-                uris.first()
+            val clipMimes = if (distinctMimes.isNotEmpty()) distinctMimes else arrayOf("*/*")
+            val clip = ClipData(
+                ClipDescription(subject.ifBlank { "shared_files" }, clipMimes),
+                ClipData.Item(uris.first())
             )
             for (i in 1 until uris.size) {
                 clip.addItem(ClipData.Item(uris[i]))
@@ -687,9 +711,9 @@ class MainActivity : FlutterActivity() {
             } else {
                 PackageManager.MATCH_DEFAULT_ONLY
             }
-            val resInfoList = packageManager.queryIntentActivities(shareIntent, queryFlags)
-            resInfoList.forEach { info ->
-                val pkg = info.activityInfo.packageName
+            val resolveActivities = packageManager.queryIntentActivities(shareIntent, queryFlags) +
+                packageManager.queryIntentActivities(chooser, queryFlags)
+            resolveActivities.map { it.activityInfo.packageName }.distinct().forEach { pkg ->
                 uris.forEach { uri ->
                     try {
                         grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)

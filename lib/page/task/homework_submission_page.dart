@@ -159,6 +159,8 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
           savedPath: savedPath,
           fileName: savedName,
           mimeType: FileDownloadShareHelper.inferMimeType(savedName),
+          recordKey: _attachmentRecordKey(attKey),
+          shareCachePath: rec?.shareCachePath,
           subject: savedName,
           onPrepareShareFile: () async {
             final client = HttpClient();
@@ -178,6 +180,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
                     ),
                     saveDir: tempDir.path,
                     customFileName: savedName,
+                    recordKey: _attachmentRecordKey(attKey),
                   );
               return result.shareFile;
             } finally {
@@ -218,6 +221,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
             ),
             saveDir: saveDir,
             customFileName: target.fileName,
+            recordKey: _attachmentRecordKey(attKey),
           );
       if (!mounted) return;
       setState(() {
@@ -233,6 +237,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
           savedPath: result.savedPath!,
           fileName: result.fileName,
           mimeType: result.mimeType,
+          shareCachePath: result.shareFile?.path,
         );
         AppNotification.success(
           share ? '已保存，正在分享' : '下载完成',
