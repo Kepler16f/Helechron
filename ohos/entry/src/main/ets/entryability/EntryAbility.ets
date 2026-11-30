@@ -9,7 +9,7 @@ import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import notificationManager from '@ohos.notificationManager';
 import { calendarManager } from '@kit.CalendarKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import reminderAgentManager from '@ohos.reminderAgentManager';
 import abilityAccessCtrl, { Permissions } from '@ohos.abilityAccessCtrl';
 import bundleManager from '@ohos.bundle.bundleManager';
@@ -129,6 +129,7 @@ export default class EntryAbility extends FlutterAbility {
       AppStorage.setOrCreate('bottomBarCurrentTab', 0);
       AppStorage.setOrCreate('bottomBarHidden', false);
       AppStorage.setOrCreate('inAppVideoVisible', false);
+      AppStorage.setOrCreate('inAppVideoPipActive', false);
       AppStorage.setOrCreate('inAppVideoUrl', '');
       AppStorage.setOrCreate('inAppVideoTitle', '智云课堂');
       hilog.info(DOMAIN, TAG, `initAppStorageFromPrefs: floating=${floating}, immersiveLight=${immersiveLight}, materialLevel=${materialLevel}`);
@@ -141,6 +142,7 @@ export default class EntryAbility extends FlutterAbility {
       AppStorage.setOrCreate('bottomBarCurrentTab', 0);
       AppStorage.setOrCreate('bottomBarHidden', false);
       AppStorage.setOrCreate('inAppVideoVisible', false);
+      AppStorage.setOrCreate('inAppVideoPipActive', false);
       AppStorage.setOrCreate('inAppVideoUrl', '');
       AppStorage.setOrCreate('inAppVideoTitle', '智云课堂');
     }
@@ -450,10 +452,34 @@ export default class EntryAbility extends FlutterAbility {
     return {};
   }
 
+  private normalizeDirKey(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    if (trimmed.length > 1 && trimmed.endsWith('/')) {
+      return trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  private resolvePathFromUri(rawUri: string): string {
+    try {
+      const resolved = new fileUri.FileUri(rawUri).path;
+      if (resolved && resolved.length > 0) {
+        return this.normalizeDirKey(resolved);
+      }
+    } catch (convErr) {
+      hilog.warn(DOMAIN, TAG, `FileUri path convert fallback: ${JSON.stringify(convErr)}`);
+    }
+    return this.normalizeDirKey(rawUri);
+  }
+
   private async savePickedDirUriMapping(displayPath: string, rawUri: string): Promise<void> {
     try {
       const map = await this.loadPickedDirUriMap();
-      map[displayPath] = rawUri;
+      const normKey = this.normalizeDirKey(displayPath);
+      map[normKey] = rawUri;
+      if (displayPath !== normKey) {
+        map[displayPath] = rawUri;
+      }
       const prefs = await this.getWidgetPrefs();
       await prefs.put('picked_dir_uri_map', JSON.stringify(map));
       await prefs.flush();
@@ -462,37 +488,63 @@ export default class EntryAbility extends FlutterAbility {
     }
   }
 
-  /// 调用鸿蒙原生 DocumentViewPicker 目录选择模式（DocumentSelectMode.FOLDER）选择保存文件夹，
-  /// 仅当系统不支持 FOLDER 选择抛出异常时，回退至 DocumentPickerMode.DOWNLOAD 授权目录。
-  private async pickDirectory(result: MethodResult): Promise<void> {
-    try {
-      const selectOptions = new picker.DocumentSelectOptions();
-      selectOptions.selectMode = picker.DocumentSelectMode.FOLDER;
-      selectOptions.maxSelectNumber = 1;
-      const documentPicker = new picker.DocumentViewPicker(this.context);
-      const uris: Array<string> = await documentPicker.select(selectOptions);
-      if (!uris || uris.length === 0 || uris[0].length === 0) {
-        result.success(null);
-        return;
+  private buildWriteCandidates(targetDir: string, mappedUri: string, fileName: string): Array<string> {
+    const candidates: Array<string> = [];
+    const pushUnique = (val: string): void => {
+      if (val.length > 0 && candidates.indexOf(val) < 0) {
+        candidates.push(val);
       }
-      const rawUri = uris[0];
-      let dirPath = rawUri;
-      try {
-        const resolved = new fileUri.FileUri(rawUri).path;
-        if (resolved && resolved.length > 0) {
-          dirPath = resolved;
-        }
-      } catch (convErr) {
-        hilog.warn(DOMAIN, TAG, `FileUri path convert fallback: ${JSON.stringify(convErr)}`);
-      }
-      await this.savePickedDirUriMapping(dirPath, rawUri);
-      hilog.info(DOMAIN, TAG, `pickDirectory via FOLDER mode: path=${dirPath}, uri=${rawUri}`);
-      result.success(dirPath);
-      return;
-    } catch (e) {
-      hilog.warn(DOMAIN, TAG, `pickDirectory FOLDER mode failed: ${JSON.stringify(e)}`);
+    };
+    const trimmedDir = this.normalizeDirKey(targetDir);
+    if (trimmedDir.indexOf('/') === 0) {
+      pushUnique(`${trimmedDir}/${fileName}`);
     }
+    if (mappedUri.length > 0) {
+      const trimmedUri = mappedUri.endsWith('/') ? mappedUri.substring(0, mappedUri.length - 1) : mappedUri;
+      const encodedUri = `${trimmedUri}/${encodeURIComponent(fileName)}`;
+      try {
+        const resolvedFilePath = new fileUri.FileUri(encodedUri).path;
+        if (resolvedFilePath && resolvedFilePath.length > 0) {
+          pushUnique(resolvedFilePath);
+        }
+      } catch (_) {
+        // ignore
+      }
+      pushUnique(encodedUri);
+      pushUnique(`${trimmedUri}/${fileName}`);
+    }
+    return candidates;
+  }
 
+  private async probeDirectoryWritable(dirPath: string, rawUri: string): Promise<boolean> {
+    const probeName = `.helechron_probe_${Date.now()}.tmp`;
+    const candidates = this.buildWriteCandidates(dirPath, rawUri, probeName);
+    for (const candidate of candidates) {
+      try {
+        const f = await fileIo.open(
+          candidate,
+          fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+        );
+        await fileIo.close(f);
+        try {
+          const unlinkTarget = candidate.indexOf('file://') === 0
+            ? this.resolvePathFromUri(candidate)
+            : candidate;
+          await fileIo.unlink(unlinkTarget);
+        } catch (_) {
+          // ignore probe cleanup error
+        }
+        return true;
+      } catch (probeErr) {
+        hilog.warn(DOMAIN, TAG, `probeDirectoryWritable candidate ${candidate} failed: ${JSON.stringify(probeErr)}`);
+      }
+    }
+    return false;
+  }
+
+  /// 通过 HarmonyOS 官方 DocumentPickerMode.DOWNLOAD 获取公共下载目录（Download/<bundleName>）的直接读写授权。
+  /// 该模式免去逐文件“另存为”弹窗，授权后可直接创建并写入多个文件且在系统文件管理器“下载”中可见。
+  private async authorizeDownloadPublicDir(): Promise<string | null> {
     try {
       const saveOptions = new picker.DocumentSaveOptions();
       saveOptions.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
@@ -500,21 +552,65 @@ export default class EntryAbility extends FlutterAbility {
       const uris: Array<string> = await documentPicker.save(saveOptions);
       if (uris && uris.length > 0 && uris[0].length > 0) {
         const rawUri = uris[0];
-        let dirPath = rawUri;
-        try {
-          const resolved = new fileUri.FileUri(rawUri).path;
-          if (resolved && resolved.length > 0) {
-            dirPath = resolved;
-          }
-        } catch (convErr) {
-          hilog.warn(DOMAIN, TAG, `DOWNLOAD FileUri convert fallback: ${JSON.stringify(convErr)}`);
-        }
+        const dirPath = this.resolvePathFromUri(rawUri);
         await this.savePickedDirUriMapping(dirPath, rawUri);
-        hilog.info(DOMAIN, TAG, `pickDirectory via DOWNLOAD mode: ${dirPath}`);
-        result.success(dirPath);
-        return;
+        try {
+          const prefs = await this.getWidgetPrefs();
+          await prefs.put('ohos_download_public_dir', dirPath);
+          await prefs.flush();
+        } catch (_) {
+          // ignore
+        }
+        hilog.info(DOMAIN, TAG, `authorizeDownloadPublicDir succeeded: path=${dirPath}, uri=${rawUri}`);
+        return dirPath;
       }
-      result.success(null);
+      return null;
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, `authorizeDownloadPublicDir failed: ${JSON.stringify(err)}`);
+      return null;
+    }
+  }
+
+  /// 选择可稳定直接写入的保存文件夹：
+  /// - 2in1 桌面设备支持 DocumentSelectMode.FOLDER 目录级写入授权，选中后立即探针校验可写性；
+  /// - 手机/平板端鸿蒙安全沙箱限制 FOLDER 模式直接创建新文件，直接使用官方 DocumentPickerMode.DOWNLOAD
+  ///   授权公共下载目录，避免下载完成后再次弹出系统“另存为”保存文件夹窗口。
+  private async pickDirectory(result: MethodResult): Promise<void> {
+    let isTwoInOne = false;
+    try {
+      isTwoInOne = deviceInfo.deviceType === '2in1';
+    } catch (_) {
+      isTwoInOne = false;
+    }
+
+    if (isTwoInOne) {
+      try {
+        const selectOptions = new picker.DocumentSelectOptions();
+        selectOptions.selectMode = picker.DocumentSelectMode.FOLDER;
+        selectOptions.maxSelectNumber = 1;
+        const documentPicker = new picker.DocumentViewPicker(this.context);
+        const uris: Array<string> = await documentPicker.select(selectOptions);
+        if (!uris || uris.length === 0 || uris[0].length === 0) {
+          result.success(null);
+          return;
+        }
+        const rawUri = uris[0];
+        const dirPath = this.resolvePathFromUri(rawUri);
+        if (await this.probeDirectoryWritable(dirPath, rawUri)) {
+          await this.savePickedDirUriMapping(dirPath, rawUri);
+          hilog.info(DOMAIN, TAG, `pickDirectory via FOLDER mode (verified writable): path=${dirPath}`);
+          result.success(dirPath);
+          return;
+        }
+        hilog.warn(DOMAIN, TAG, `pickDirectory FOLDER not directly writable, falling back to DOWNLOAD dir: ${dirPath}`);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, `pickDirectory FOLDER mode failed: ${JSON.stringify(e)}`);
+      }
+    }
+
+    try {
+      const downloadDir = await this.authorizeDownloadPublicDir();
+      result.success(downloadDir);
     } catch (err) {
       hilog.error(DOMAIN, TAG, `pickDirectory failed: ${JSON.stringify(err)}`);
       result.error('PICK_DIR_ERROR', this.formatError(err as Object), null);
@@ -546,7 +642,24 @@ export default class EntryAbility extends FlutterAbility {
     }
   }
 
-  /// 将已下载到临时目录的文件通过 @kit.CoreFileKit 写入系统选择器授权的目标目录
+  private async tryCopyToCandidates(sourcePath: string, candidates: Array<string>): Promise<string | null> {
+    for (const candidate of candidates) {
+      try {
+        await this.streamCopyFile(sourcePath, candidate);
+        if (candidate.indexOf('file://') === 0) {
+          return this.resolvePathFromUri(candidate);
+        }
+        return candidate;
+      } catch (writeErr) {
+        hilog.warn(DOMAIN, TAG, `copyFileToDirectory candidate ${candidate} failed: ${JSON.stringify(writeErr)}`);
+      }
+    }
+    return null;
+  }
+
+  /// 将已下载到临时目录的文件通过 @kit.CoreFileKit 直接写入已授权目标目录。
+  /// 若重启后 DOWNLOAD 临时权限失效或历史选择了不可直写的外部路径，自动静默续权/落盘至公共 Download 目录，
+  /// 绝不在下载完成后再次弹出系统“另存为/选择保存文件夹”窗口。
   private async copyFileToDirectory(call: MethodCall, result: MethodResult): Promise<void> {
     try {
       const sourcePath = (call.argument('sourcePath') as string) || '';
@@ -557,65 +670,53 @@ export default class EntryAbility extends FlutterAbility {
         return;
       }
 
+      const normTargetDir = this.normalizeDirKey(targetDir);
       const uriMap = await this.loadPickedDirUriMap();
-      const mappedUri = uriMap[targetDir] || (targetDir.indexOf('file://') === 0 ? targetDir : '');
-      const candidates: Array<string> = [];
-      if (mappedUri.length > 0) {
-        const trimmedUri = mappedUri.endsWith('/') ? mappedUri.substring(0, mappedUri.length - 1) : mappedUri;
-        candidates.push(`${trimmedUri}/${encodeURIComponent(fileName)}`);
-        candidates.push(`${trimmedUri}/${fileName}`);
-      }
-      if (targetDir.indexOf('/') === 0) {
-        const trimmedDir = targetDir.endsWith('/') ? targetDir.substring(0, targetDir.length - 1) : targetDir;
-        candidates.push(`${trimmedDir}/${fileName}`);
+      const mappedUri = uriMap[normTargetDir] || uriMap[targetDir] ||
+        (targetDir.indexOf('file://') === 0 ? targetDir : '');
+
+      const directCandidates = this.buildWriteCandidates(normTargetDir, mappedUri, fileName);
+      const directSaved = await this.tryCopyToCandidates(sourcePath, directCandidates);
+      if (directSaved !== null) {
+        result.success(directSaved);
+        return;
       }
 
-      for (const candidate of candidates) {
-        try {
-          await this.streamCopyFile(sourcePath, candidate);
-          let outPath = candidate;
-          if (candidate.indexOf('file://') === 0) {
-            try {
-              const resolved = new fileUri.FileUri(candidate).path;
-              if (resolved && resolved.length > 0) {
-                outPath = resolved;
-              }
-            } catch (e) {
-              // ignore
-            }
+      // 静默通过 DocumentPickerMode.DOWNLOAD 刷新公共下载目录授权（无文件夹选择弹窗）
+      const downloadDir = await this.authorizeDownloadPublicDir();
+      if (downloadDir !== null && downloadDir.length > 0) {
+        // 若目标目录本身位于公共下载目录内，刷新授权后优先写回原目录
+        if (normTargetDir.indexOf(downloadDir) === 0) {
+          const retried = await this.tryCopyToCandidates(sourcePath, directCandidates);
+          if (retried !== null) {
+            result.success(retried);
+            return;
           }
-          result.success(outPath);
+        }
+        const refreshedMap = await this.loadPickedDirUriMap();
+        const downloadUri = refreshedMap[downloadDir] || '';
+        const downloadCandidates = this.buildWriteCandidates(downloadDir, downloadUri, fileName);
+        const savedInDownload = await this.tryCopyToCandidates(sourcePath, downloadCandidates);
+        if (savedInDownload !== null) {
+          result.success(savedInDownload);
           return;
-        } catch (writeErr) {
-          hilog.warn(DOMAIN, TAG, `copyFileToDirectory candidate ${candidate} failed: ${JSON.stringify(writeErr)}`);
         }
       }
 
-      // 临时文件夹 URI 权限若在重启后失效，回退吊起系统“另存为”选择器完成保存
+      // 最终兜底：写入应用私有课件目录，确保下载不丢失且不二次弹窗
       try {
-        const saveOptions = new picker.DocumentSaveOptions();
-        saveOptions.newFileNames = [fileName];
-        if (mappedUri.length > 0) {
-          saveOptions.defaultFilePathUri = mappedUri;
+        const fallbackDir = `${this.context.filesDir}/courseware`;
+        try {
+          await fileIo.mkdir(fallbackDir);
+        } catch (_) {
+          // directory may already exist
         }
-        const documentPicker = new picker.DocumentViewPicker(this.context);
-        const savedUris: Array<string> = await documentPicker.save(saveOptions);
-        if (savedUris && savedUris.length > 0 && savedUris[0].length > 0) {
-          await this.streamCopyFile(sourcePath, savedUris[0]);
-          let outPath = savedUris[0];
-          try {
-            const resolved = new fileUri.FileUri(savedUris[0]).path;
-            if (resolved && resolved.length > 0) {
-              outPath = resolved;
-            }
-          } catch (e) {
-            // ignore
-          }
-          result.success(outPath);
-          return;
-        }
-      } catch (saveErr) {
-        hilog.warn(DOMAIN, TAG, `copyFileToDirectory save picker fallback failed: ${JSON.stringify(saveErr)}`);
+        const fallbackPath = `${fallbackDir}/${fileName}`;
+        await this.streamCopyFile(sourcePath, fallbackPath);
+        result.success(fallbackPath);
+        return;
+      } catch (fallbackErr) {
+        hilog.warn(DOMAIN, TAG, `copyFileToDirectory sandbox fallback failed: ${JSON.stringify(fallbackErr)}`);
       }
       result.success(null);
     } catch (err) {
@@ -901,6 +1002,7 @@ export default class EntryAbility extends FlutterAbility {
       AppStorage.setOrCreate('inAppVideoInlineHeight', inlineHeight);
       AppStorage.setOrCreate('inAppVideoInlineRadius', inlineRadius);
       AppStorage.setOrCreate('inAppVideoInlineSuspended', false);
+      AppStorage.setOrCreate('inAppVideoPipActive', false);
       AppStorage.setOrCreate('inAppVideoUrl', url.length > 0 ? url : livingroomUrl);
       AppStorage.setOrCreate('inAppVideoVisible', true);
       AppStorage.setOrCreate('inAppVideoSessionSeq', prevSeq + 1);
@@ -939,10 +1041,20 @@ export default class EntryAbility extends FlutterAbility {
     }
   }
 
-  private closeInAppVideoPlayer(result: MethodResult): void {
+  private closeInAppVideoPlayer(call: MethodCall, result: MethodResult): void {
     try {
+      const preserveIfPip = (call.argument('preserveIfPip') as boolean) || false;
+      const pipActive = (AppStorage.get('inAppVideoPipActive') as boolean) || false;
+      if (preserveIfPip && pipActive) {
+        // 画中画或应用内悬浮小窗播放时，返回上一级页面仅脱离内嵌卡片槽位，保持画中画持续播放
+        AppStorage.setOrCreate('inAppVideoInline', false);
+        AppStorage.setOrCreate('inAppVideoInlineSuspended', false);
+        result.success(true);
+        return;
+      }
       AppStorage.setOrCreate('inAppVideoInline', false);
       AppStorage.setOrCreate('inAppVideoInlineSuspended', false);
+      AppStorage.setOrCreate('inAppVideoPipActive', false);
       AppStorage.setOrCreate('inAppVideoVisible', false);
       result.success(true);
     } catch (_) {
@@ -1050,7 +1162,7 @@ export default class EntryAbility extends FlutterAbility {
         this.setInAppVideoInlineSuspended(call, result);
         break;
       case 'closeInAppVideoPlayer':
-        this.closeInAppVideoPlayer(result);
+        this.closeInAppVideoPlayer(call, result);
         break;
       case 'restoreInAppVideoFromPip':
         try {
@@ -1063,14 +1175,24 @@ export default class EntryAbility extends FlutterAbility {
       case 'exitApp':
         hilog.info(DOMAIN, TAG, 'exitApp requested from Dart');
         try {
-          this.context.terminateSelf().then(() => {
-            result.success(true);
-          }).catch((err: BusinessError) => {
-            hilog.error(DOMAIN, TAG, `terminateSelf failed: ${JSON.stringify(err)}`);
-            result.success(false);
-          });
+          const pipRunning = (AppStorage.get('inAppVideoPipActive') as boolean) || false;
+          if (pipRunning) {
+            this.context.moveAbilityToBackground().then(() => {
+              result.success(true);
+            }).catch((err: BusinessError) => {
+              hilog.warn(DOMAIN, TAG, `moveAbilityToBackground failed while PiP active: ${JSON.stringify(err)}`);
+              result.success(false);
+            });
+          } else {
+            this.context.terminateSelf().then(() => {
+              result.success(true);
+            }).catch((err: BusinessError) => {
+              hilog.error(DOMAIN, TAG, `terminateSelf failed: ${JSON.stringify(err)}`);
+              result.success(false);
+            });
+          }
         } catch (e) {
-          hilog.error(DOMAIN, TAG, `terminateSelf exception: ${JSON.stringify(e)}`);
+          hilog.error(DOMAIN, TAG, `exitApp exception: ${JSON.stringify(e)}`);
           result.success(false);
         }
         break;

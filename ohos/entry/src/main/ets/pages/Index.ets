@@ -138,8 +138,8 @@ struct Index {
   @State private webAuthCovering: boolean = false;
   @State private isLiveStream: boolean = false;
   @State private isPlayerFullscreen: boolean = false;
-  @State private isPlayerMiniWindow: boolean = false;
-  @State @Watch('onSystemPipActiveChanged') private isSystemPipActive: boolean = false;
+  @State @Watch('onPipOrMiniStateChanged') private isPlayerMiniWindow: boolean = false;
+  @State @Watch('onPipOrMiniStateChanged') private isSystemPipActive: boolean = false;
   @State private isFloatingWindow: boolean = false;
   @State private isSplitWindow: boolean = false;
   @State private isFreeWindowMode: boolean = false;
@@ -198,17 +198,27 @@ struct Index {
     }
   }
 
-  /// 系统画中画状态变化时通知 Flutter，便于原位置展示“画中画播放中”占位而不是“正在加载”。
-  onSystemPipActiveChanged(): void {
+  /// 系统画中画或应用内悬浮小窗状态变化时同步 AppStorage 并通知 Flutter，
+  /// 避免返回上一级页面时误关闭正在播放的画中画，并让原位置卡片展示“画中画播放中”占位。
+  onPipOrMiniStateChanged(): void {
+    const pipOrMini = this.isSystemPipActive || this.isPlayerMiniWindow;
+    AppStorage.setOrCreate('inAppVideoPipActive', pipOrMini);
     try {
-      this.context.eventHub.emit('inAppVideoPipChanged', this.isSystemPipActive);
+      this.context.eventHub.emit('inAppVideoPipChanged', pipOrMini);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, `emit inAppVideoPipChanged failed: ${JSON.stringify(e)}`);
     }
   }
 
-  /// 从系统画中画回到应用内原位置（由 Flutter 占位卡片“回到此处”触发）。
+  /// 从系统画中画或应用内悬浮小窗回到应用内原位置（由 Flutter 占位卡片“回到此处”触发）。
   private async restoreFromSystemPip(): Promise<void> {
+    if (this.isPlayerMiniWindow) {
+      this.isPlayerMiniWindow = false;
+      this.controlsVisible = true;
+      this.syncLandscapeMultiWindow();
+      this.scheduleHideOverlay();
+      return;
+    }
     const pip = this.pipController;
     if (pip === undefined || !this.isSystemPipActive) {
       this.isSystemPipActive = false;
@@ -464,6 +474,7 @@ struct Index {
       this.isPlayerFullscreen = false;
       this.isPlayerMiniWindow = false;
       this.isSystemPipActive = false;
+      AppStorage.setOrCreate('inAppVideoPipActive', false);
       this.pipRestoring = false;
       this.showMoreSheet = false;
       this.controlsVisible = true;
@@ -477,6 +488,9 @@ struct Index {
       this.releaseAvPlayer();
       this.applyPlayerWindowMode(window.Orientation.UNSPECIFIED, false);
       return;
+    }
+    if (this.pipController !== undefined) {
+      this.releaseSystemPip();
     }
     const parsed: StreamSource[] = [];
     try {
@@ -1141,6 +1155,7 @@ struct Index {
     this.releaseAvPlayer();
     this.inAppVideoInline = false;
     this.inAppVideoInlineSuspended = false;
+    AppStorage.setOrCreate('inAppVideoPipActive', false);
     this.inAppVideoVisible = false;
     this.applyPlayerWindowMode(window.Orientation.UNSPECIFIED, false);
     try {
@@ -1953,7 +1968,7 @@ struct Index {
       .width('100%')
       .height('100%')
 
-      if (!this.bottomBarHidden && (!this.inAppVideoVisible || this.isPlayerMiniWindow)) {
+      if (!this.bottomBarHidden && (!this.inAppVideoVisible || this.isPlayerMiniWindow || this.isSystemPipActive)) {
         if (this.isSideRailMode()) {
           Row() {
             this.SideRailContainer()

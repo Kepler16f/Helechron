@@ -327,7 +327,7 @@ class MainActivity : FlutterActivity() {
                 contentResolver.takePersistableUriPermission(treeUri, takeFlags)
             } catch (_: Exception) {
             }
-            val displayPath = resolveReadablePathFromTreeUri(treeUri)
+            val displayPath = resolveReadablePathFromTreeUri(treeUri).trimEnd('/')
             saveJsonStringMapEntry(PREF_DIR_URI_MAP, displayPath, treeUri.toString())
             pending?.success(displayPath)
             return
@@ -396,8 +396,10 @@ class MainActivity : FlutterActivity() {
                 }
 
                 val dirMap = loadJsonStringMap(PREF_DIR_URI_MAP)
+                val normalizedTargetDir = targetDir.trimEnd('/')
                 val treeUriStr = when {
                     targetDir.startsWith("content://") -> targetDir
+                    dirMap.has(normalizedTargetDir) -> dirMap.optString(normalizedTargetDir, "")
                     dirMap.has(targetDir) -> dirMap.optString(targetDir, "")
                     else -> ""
                 }

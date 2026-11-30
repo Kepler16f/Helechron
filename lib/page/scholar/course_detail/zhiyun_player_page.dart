@@ -172,7 +172,7 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
       OhosNativeService.instance.installInAppVideoClosedHandler(null);
       OhosNativeService.instance.installInAppVideoPipHandler(null);
       if (_inlinePlayerActive) {
-        OhosNativeService.instance.closeInAppVideoPlayer();
+        OhosNativeService.instance.closeInAppVideoPlayer(preserveIfPip: true);
       }
     }
     super.dispose();

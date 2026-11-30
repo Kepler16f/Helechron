@@ -770,11 +770,13 @@ class OhosNativeService {
     } on MissingPluginException {}
   }
 
-  /// 关闭原生内联播放器浮层
-  Future<void> closeInAppVideoPlayer() async {
+  /// 关闭原生内联播放器浮层；当 [preserveIfPip] 为 true 且当前处于画中画/悬浮小窗播放时，仅脱离内嵌卡片槽位而继续播放。
+  Future<void> closeInAppVideoPlayer({bool preserveIfPip = false}) async {
     if (PlatformFeatures.usesFlutterPlugins) return;
     try {
-      await _channel.invokeMethod('closeInAppVideoPlayer');
+      await _channel.invokeMethod('closeInAppVideoPlayer', {
+        'preserveIfPip': preserveIfPip,
+      });
     } on PlatformException {
     } on MissingPluginException {}
   }

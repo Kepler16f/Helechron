@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:celechron/http/zjuServices/courses.dart';
+import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/services/mobile_native_service.dart';
 import 'package:celechron/services/ohos_native_service.dart';
 import 'package:flutter/services.dart';
@@ -181,5 +182,70 @@ void main() {
         '未找到可用的系统文件管理器',
       );
     });
+
+    test(
+      'saveTempFileAndPrepareShare delegates external dir to copyFileToDirectory without re-invoking pickDirectory',
+      () async {
+        final calls = <MethodCall>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(ohosChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'copyFileToDirectory') {
+            final args = call.arguments as Map<dynamic, dynamic>;
+            return '${args['targetDir']}/${args['fileName']}';
+          }
+          return null;
+        });
+
+        final tempDir = await Directory.systemTemp.createTemp(
+          'helechron_save_once_',
+        );
+        addTearDown(() async {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+        final srcFile = File('${tempDir.path}/payload.tmp');
+        await srcFile.writeAsString('courseware-content');
+
+        const externalDir =
+            'file://docs/storage/Users/currentUser/Download/top.celechron.helechron';
+        final result = await FileDownloadShareHelper.saveTempFileAndPrepareShare(
+          tempFile: srcFile,
+          targetDir: externalDir,
+          fileName: 'lecture_01.pdf',
+          mimeType: 'application/pdf',
+          recordKey: 'test|lecture_01',
+        );
+
+        expect(result.isSuccess, isTrue);
+        expect(result.savedPath, '$externalDir/lecture_01.pdf');
+        expect(calls.where((c) => c.method == 'pickDirectory'), isEmpty);
+        expect(calls.where((c) => c.method == 'copyFileToDirectory').length, 1);
+      },
+    );
+
+    test(
+      'OhosNativeService closeInAppVideoPlayer forwards preserveIfPip flag',
+      () async {
+        final calls = <MethodCall>[];
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(ohosChannel, (call) async {
+          calls.add(call);
+          return true;
+        });
+
+        await OhosNativeService.instance.closeInAppVideoPlayer(
+          preserveIfPip: true,
+        );
+        await OhosNativeService.instance.closeInAppVideoPlayer();
+
+        expect(calls.length, 2);
+        expect(calls[0].method, 'closeInAppVideoPlayer');
+        expect(calls[0].arguments, {'preserveIfPip': true});
+        expect(calls[1].method, 'closeInAppVideoPlayer');
+        expect(calls[1].arguments, {'preserveIfPip': false});
+      },
+    );
   });
 }

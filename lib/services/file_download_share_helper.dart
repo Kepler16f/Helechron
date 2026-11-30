@@ -256,7 +256,9 @@ class FileDownloadShareHelper {
     if (choice == 'pick') {
       final picked = await OhosNativeService.instance.pickDirectory();
       if (picked == null || picked.trim().isEmpty) return null;
-      return picked.trim();
+      final trimmed = picked.trim();
+      await persistDownloadPath(trimmed);
+      return trimmed;
     }
     return fallbackDir;
   }
@@ -340,8 +342,10 @@ class FileDownloadShareHelper {
     if (choice == 'pick') {
       final picked = await OhosNativeService.instance.pickDirectory();
       if (picked == null || picked.trim().isEmpty) return null;
+      final trimmed = picked.trim();
+      await persistDownloadPath(trimmed);
       return SaveTargetChoice(
-        directory: picked.trim(),
+        directory: trimmed,
         fileName: finalFileName,
       );
     }
