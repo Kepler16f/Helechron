@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
-import 'package:flutter_miuix/miuix.dart'
-    show MiuixPressFeedbackType, MiuixPressable;
+import 'package:flutter_miuix/miuix.dart' show MiuixPressFeedbackType;
 
+import 'package:celechron/design/components/ael_pressable.dart';
 import 'package:celechron/design/components/ael_shapes.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
@@ -73,8 +73,8 @@ class _SegmentButton<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bg = selected ? colors.primary : colors.tonalTileBg;
-    final fg = selected ? colors.onPrimary : colors.textSecondary;
+    final bg = selected ? colors.primary : colors.neutralChipBg;
+    final fg = selected ? colors.onPrimary : colors.onNeutralChip;
 
     final inner = AnimatedContainer(
       duration: AelDurations.fast,
@@ -129,10 +129,10 @@ class _SegmentButton<T> extends StatelessWidget {
             ),
     );
 
-    return MiuixPressable(
+    return AelPressable(
       onPressed: onTap,
       feedbackType: MiuixPressFeedbackType.sink,
-      borderRadius: BorderRadius.circular(AelRadius.pill),
+      shape: AelShapes.squircle(AelRadius.pill),
       child: inner,
     );
   }

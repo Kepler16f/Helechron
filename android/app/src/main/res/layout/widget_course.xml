@@ -105,17 +105,17 @@
         </FrameLayout>
     </LinearLayout>
 
-    <!-- Course title: strictly single-line -->
+    <!-- Course title: up to 2 lines for clear readability on 2x2 widgets -->
     <TextView
         android:id="@+id/widget_course_name"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:ellipsize="end"
-        android:maxLines="1"
+        android:maxLines="2"
         android:text="今日暂无课程"
         android:textColor="@color/widget_text_primary"
-        android:textSize="16sp"
+        android:textSize="16.5sp"
         android:textStyle="bold" />
 
     <!-- Progress bar (shown when in class) -->
@@ -161,7 +161,7 @@
                 <ImageView
                     android:id="@+id/widget_time_bar"
                     android:layout_width="3dp"
-                    android:layout_height="11dp"
+                    android:layout_height="12dp"
                     android:importantForAccessibility="no"
                     android:scaleType="fitXY"
                     android:src="@drawable/widget_pill_shape" />
@@ -175,7 +175,7 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:textColor="@color/widget_text_primary"
-                    android:textSize="11.5sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
@@ -183,7 +183,7 @@
                 android:id="@+id/widget_course_meta_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -193,9 +193,9 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:ellipsize="end"
-                    android:maxLines="1"
-                    android:textColor="@color/widget_text_secondary"
-                    android:textSize="11sp" />
+                    android:maxLines="2"
+                    android:textColor="@color/widget_text_primary"
+                    android:textSize="12.5sp" />
 
                 <TextView
                     android:id="@+id/widget_course_teacher"
@@ -204,9 +204,10 @@
                     android:layout_marginStart="6dp"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:maxWidth="88dp"
+                    android:maxWidth="76dp"
                     android:textColor="@color/widget_text_tertiary"
-                    android:textSize="11sp" />
+                    android:textSize="11.5sp"
+                    android:visibility="gone" />
             </LinearLayout>
         </LinearLayout>
 
@@ -215,10 +216,10 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
-            android:maxLines="1"
+            android:maxLines="2"
             android:text="享受轻松的课余时光"
-            android:textColor="@color/widget_text_tertiary"
-            android:textSize="11sp"
+            android:textColor="@color/widget_text_secondary"
+            android:textSize="12sp"
             android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

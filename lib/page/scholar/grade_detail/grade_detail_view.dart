@@ -1,6 +1,5 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter_miuix/miuix.dart'
-    show MiuixPressFeedbackType, MiuixPressable;
+import 'package:flutter_miuix/miuix.dart' show MiuixPressFeedbackType;
 import 'package:get/get.dart';
 
 import 'package:celechron/design/components/ael_components.dart';
@@ -279,8 +278,9 @@ class _GradeDetailPageState extends State<GradeDetailPage> {
                 final customMode = _gradeDetailController.customGpaMode.value;
                 return SizedBox(
                   width: 122,
-                  child: MiuixPressable(
+                  child: AelPressable(
                     feedbackType: MiuixPressFeedbackType.sink,
+                    shape: AelShapes.squircle(AelRadius.tile),
                     onPressed: () {
                       _gradeDetailController.semesterIndex.value = index;
                       _gradeDetailController.semesterIndex.refresh();
@@ -453,8 +453,9 @@ class _GradeDetailPageState extends State<GradeDetailPage> {
     bool selected = false,
   }) {
     final colors = AelTheme.colorsOf(context);
-    return MiuixPressable(
+    return AelPressable(
       feedbackType: MiuixPressFeedbackType.sink,
+      shape: AelShapes.squircle(AelRadius.tile),
       onPressed: onTap,
       child: DecoratedBox(
         decoration: ShapeDecoration(

@@ -116,7 +116,7 @@ struct CourseWidget {
 
           if (this.courseTime.length > 0) {
             Text(this.courseTime)
-              .fontSize(12)
+              .fontSize(12.5)
               .fontWeight(FontWeight.Bold)
               .fontColor($r('app.color.widget_text_primary'))
               .maxLines(1)
@@ -124,7 +124,8 @@ struct CourseWidget {
 
           if (this.courseLocation.length > 0) {
             Text(this.courseLocation)
-              .fontSize(12)
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
               .fontColor($r('app.color.widget_text_secondary'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -139,7 +140,7 @@ struct CourseWidget {
               .fontColor($r('app.color.widget_text_tertiary'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-              .constraintSize({ maxWidth: '28%' })
+              .constraintSize({ maxWidth: '24%' })
           }
         }
         .width('100%')

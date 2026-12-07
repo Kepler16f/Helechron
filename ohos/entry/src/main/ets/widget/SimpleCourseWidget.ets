@@ -25,6 +25,7 @@ export default class SimpleCourseWidgetExtension extends FormExtensionAbility {
       'courseName': '今日暂无课程',
       'courseStatus': '全部结课',
       'courseStatusColor': '#6B7280',
+      'statusBadgeBg': '#1A6B7280',
       'accentColor': '#007AFF',
       'hasCourse': '0'
     };

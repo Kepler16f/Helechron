@@ -118,12 +118,8 @@ class CourseWidgetProvider : AppWidgetProvider() {
                         R.id.widget_course_location,
                         if (hasLoc) courseData.location else courseData.teacher
                     )
-                    if (hasLoc && hasTeacher) {
-                        views.setViewVisibility(R.id.widget_course_teacher, View.VISIBLE)
-                        views.setTextViewText(R.id.widget_course_teacher, courseData.teacher)
-                    } else {
-                        views.setViewVisibility(R.id.widget_course_teacher, View.GONE)
-                    }
+                    // 优先保障教室名称在 2x2 窄宽卡片中完整显示，不让教师姓名挤压截断教室字样
+                    views.setViewVisibility(R.id.widget_course_teacher, View.GONE)
                 } else {
                     views.setViewVisibility(R.id.widget_course_meta_row, View.GONE)
                 }

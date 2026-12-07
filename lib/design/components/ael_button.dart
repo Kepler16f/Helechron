@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_miuix/miuix.dart'
-    show MiuixButton, MiuixButtonColors, MiuixButtonDefaults;
+    show MiuixContentColor, MiuixPressFeedbackType;
 
+import 'package:celechron/design/components/ael_pressable.dart';
+import 'package:celechron/design/components/ael_shapes.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
 
@@ -28,22 +30,22 @@ class AelButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = AelTheme.colorsOf(context);
-    final MiuixButtonColors buttonColors = switch (variant) {
-      AelButtonVariant.primary => MiuixButtonDefaults.buttonColorsPrimary(
-        context,
+    final theme = AelTheme.of(context);
+    final colors = theme.colors;
+    final miuixColors = theme.miuixColors;
+    final enabled = onPressed != null;
+    final (Color bgColor, Color fgColor) = switch (variant) {
+      AelButtonVariant.primary => (
+        enabled ? miuixColors.primary : miuixColors.disabledPrimaryButton,
+        enabled ? miuixColors.onPrimary : miuixColors.disabledOnPrimaryButton,
       ),
-      AelButtonVariant.tonal => MiuixButtonColors(
-        color: colors.tonalTileBg,
-        disabledColor: colors.neutralChipBg,
-        contentColor: colors.textPrimary,
-        disabledContentColor: colors.textTertiary,
+      AelButtonVariant.tonal => (
+        enabled ? colors.tonalTileBg : colors.neutralChipBg,
+        enabled ? colors.textPrimary : colors.textTertiary,
       ),
-      AelButtonVariant.destructive => MiuixButtonColors(
-        color: colors.errorContainer,
-        disabledColor: colors.neutralChipBg,
-        contentColor: colors.onErrorContainer,
-        disabledContentColor: colors.textTertiary,
+      AelButtonVariant.destructive => (
+        enabled ? colors.errorContainer : colors.neutralChipBg,
+        enabled ? colors.onErrorContainer : colors.textTertiary,
       ),
     };
 
@@ -63,12 +65,31 @@ class AelButton extends StatelessWidget {
       ],
     );
 
-    final btn = MiuixButton(
+    final shape = AelShapes.squircle(cornerRadius);
+    final btn = AelPressable(
       onPressed: onPressed,
-      cornerRadius: cornerRadius,
-      colors: buttonColors,
-      insideMargin: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-      child: child,
+      enabled: enabled,
+      feedbackType: MiuixPressFeedbackType.sink,
+      shape: shape,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 58, minHeight: 40),
+        child: DecoratedBox(
+          decoration: ShapeDecoration(color: bgColor, shape: shape),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+            child: MiuixContentColor(
+              color: fgColor,
+              child: IconTheme.merge(
+                data: IconThemeData(color: fgColor),
+                child: DefaultTextStyle.merge(
+                  style: TextStyle(color: fgColor),
+                  child: Center(widthFactor: 1, heightFactor: 1, child: child),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
 
     if (!expanded) return btn;

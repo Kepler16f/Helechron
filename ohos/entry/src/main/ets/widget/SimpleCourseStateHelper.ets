@@ -7,6 +7,10 @@ const COLOR_ONGOING = '#16A34A';
 const COLOR_IDLE = '#6B7280';
 const COLOR_PENDING = '#64748B';
 
+function softTintHex(hex6: string): string {
+  return `#1A${hex6.replace('#', '')}`;
+}
+
 const MIN_NEXT_REFRESH_MINUTES = 5;
 const SIMPLE_BOUNDARY_LEAD_MINUTES = 10;
 
@@ -110,6 +114,7 @@ function idleState(accentHex: string): Record<string, string> {
     'courseTeacher': '',
     'courseStatus': '全部结课',
     'courseStatusColor': COLOR_IDLE,
+    'statusBadgeBg': softTintHex(COLOR_IDLE),
     'accentColor': accentHex,
     'courseDate': '',
     'hasCourse': '0'
@@ -152,6 +157,7 @@ export function buildSimpleCourseFormData(prefs: preferences.Preferences): Recor
     'courseTeacher': item.c,
     'courseStatus': status,
     'courseStatusColor': statusColor,
+    'statusBadgeBg': softTintHex(statusColor),
     'accentColor': accentHex,
     'courseDate': buildDateLabel(item.s),
     'hasCourse': '1'

@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
-import 'package:flutter_miuix/miuix.dart'
-    show MiuixPressFeedbackType, MiuixPressable;
+import 'package:flutter_miuix/miuix.dart' show MiuixPressFeedbackType;
 
+import 'package:celechron/design/components/ael_pressable.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
 
@@ -100,10 +100,10 @@ class AelCircleIconButton extends StatelessWidget {
     final colors = AelTheme.colorsOf(context);
     final bg = backgroundColor ?? colors.cardBg;
     final fg = iconColor ?? colors.textPrimary;
-    final btn = MiuixPressable(
+    final btn = AelPressable(
       onPressed: onPressed,
       feedbackType: MiuixPressFeedbackType.sink,
-      borderRadius: BorderRadius.circular(size * 0.5),
+      shape: const CircleBorder(),
       child: SizedBox(
         width: size,
         height: size,
@@ -154,10 +154,10 @@ class AelHeroButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AelTheme.colorsOf(context);
-    final btn = MiuixPressable(
+    final btn = AelPressable(
       onPressed: onPressed,
       feedbackType: MiuixPressFeedbackType.sink,
-      borderRadius: BorderRadius.circular(size * 0.5),
+      shape: const CircleBorder(),
       child: SizedBox(
         width: size,
         height: size,

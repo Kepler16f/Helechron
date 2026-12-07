@@ -9,6 +9,7 @@ import '../icons/ael_icons.dart';
 import '../theme/ael_theme.dart';
 import '../tokens/ael_tokens.dart';
 import 'ael_button.dart';
+import 'ael_pressable.dart';
 import 'ael_shapes.dart';
 
 /// 底部操作列表中的单个选项模型。
@@ -197,10 +198,10 @@ class _AelActionOptionTile<T> extends StatelessWidget {
       subColor = colors.textSecondary;
     }
 
-    return MiuixPressable(
+    return AelPressable(
       onPressed: onTap,
       feedbackType: MiuixPressFeedbackType.sink,
-      borderRadius: BorderRadius.circular(AelRadius.tile),
+      shape: AelShapes.squircle(AelRadius.tile),
       child: Container(
         constraints: const BoxConstraints(minHeight: 50),
         padding: const EdgeInsets.symmetric(
@@ -499,10 +500,10 @@ class _AelHeaderCloseButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AelTheme.colorsOf(context);
-    return MiuixPressable(
+    return AelPressable(
       onPressed: onPressed,
       feedbackType: MiuixPressFeedbackType.sink,
-      borderRadius: BorderRadius.circular(18),
+      shape: AelShapes.squircle(12),
       child: Container(
         width: 34,
         height: 34,

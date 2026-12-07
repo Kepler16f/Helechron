@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_miuix/miuix.dart'
-    show MiuixCard, MiuixCardColors, MiuixPressFeedbackType;
+    show MiuixContentColor, MiuixPressFeedbackType;
 
+import 'package:celechron/design/components/ael_pressable.dart';
+import 'package:celechron/design/components/ael_shapes.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
 
@@ -74,16 +76,30 @@ class AelSectionCard extends StatelessWidget {
       ],
     );
 
-    return MiuixCard(
-      cornerRadius: cornerRadius,
-      insideMargin: padding,
-      colors: MiuixCardColors(color: bg, contentColor: colors.textPrimary),
+    final shape = AelShapes.squircle(cornerRadius);
+    final card = DecoratedBox(
+      decoration: ShapeDecoration(color: bg, shape: shape),
+      child: Padding(
+        padding: padding,
+        child: MiuixContentColor(
+          color: colors.textPrimary,
+          child: IconTheme.merge(
+            data: IconThemeData(color: colors.textPrimary),
+            child: DefaultTextStyle.merge(
+              style: TextStyle(color: colors.textPrimary),
+              child: body,
+            ),
+          ),
+        ),
+      ),
+    );
+    if (onTap == null && onLongPress == null) return card;
+    return AelPressable(
       onPressed: onTap,
       onLongPress: onLongPress,
-      feedbackType: (onTap != null || onLongPress != null)
-          ? MiuixPressFeedbackType.sink
-          : MiuixPressFeedbackType.none,
-      child: body,
+      feedbackType: MiuixPressFeedbackType.sink,
+      shape: shape,
+      child: card,
     );
   }
 }

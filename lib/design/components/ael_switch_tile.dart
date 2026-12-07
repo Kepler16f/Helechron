@@ -1,7 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_miuix/miuix.dart'
-    show MiuixPressFeedbackType, MiuixPressable, MiuixSwitch;
+    show MiuixPressFeedbackType, MiuixSwitch;
 
+import 'package:celechron/design/components/ael_pressable.dart';
 import 'package:celechron/design/components/ael_shapes.dart';
 import 'package:celechron/design/icons/ael_icons.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
@@ -147,10 +148,10 @@ class AelSwitchTile extends StatelessWidget {
       );
     }
 
-    return MiuixPressable(
+    return AelPressable(
       onPressed: enabled ? () => onChanged!(!value) : null,
       feedbackType: MiuixPressFeedbackType.sink,
-      borderRadius: BorderRadius.circular(AelRadius.tile),
+      shape: AelShapes.squircle(AelRadius.tile),
       child: DecoratedBox(
         decoration: ShapeDecoration(
           color: colors.tonalTileBg,
@@ -250,27 +251,27 @@ class AelListRow extends StatelessWidget {
 
     if (!useTonalContainer) {
       if (onTap == null) return row;
-      return MiuixPressable(
+      return AelPressable(
         onPressed: onTap,
         feedbackType: MiuixPressFeedbackType.sink,
-        borderRadius: BorderRadius.circular(AelRadius.sm),
+        shape: AelShapes.squircle(AelRadius.sm),
         child: row,
       );
     }
 
-    return MiuixPressable(
-      onPressed: onTap,
-      feedbackType: onTap != null
-          ? MiuixPressFeedbackType.sink
-          : MiuixPressFeedbackType.none,
-      borderRadius: BorderRadius.circular(AelRadius.tile),
-      child: DecoratedBox(
-        decoration: ShapeDecoration(
-          color: colors.tonalTileBg,
-          shape: AelShapes.squircle(AelRadius.tile),
-        ),
-        child: row,
+    final boxedRow = DecoratedBox(
+      decoration: ShapeDecoration(
+        color: colors.tonalTileBg,
+        shape: AelShapes.squircle(AelRadius.tile),
       ),
+      child: row,
+    );
+    if (onTap == null) return boxedRow;
+    return AelPressable(
+      onPressed: onTap,
+      feedbackType: MiuixPressFeedbackType.sink,
+      shape: AelShapes.squircle(AelRadius.tile),
+      child: boxedRow,
     );
   }
 }

@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_miuix/miuix.dart'
-    show MiuixCard, MiuixCardColors, MiuixPressFeedbackType;
+    show MiuixContentColor, MiuixPressFeedbackType;
 
+import 'package:celechron/design/components/ael_pressable.dart';
+import 'package:celechron/design/components/ael_shapes.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
 
@@ -66,18 +68,20 @@ class AelStatTile extends StatelessWidget {
         ? containerFg.withValues(alpha: 0.72)
         : colors.textTertiary;
 
-    return MiuixCard(
-      cornerRadius: AelRadius.tile,
-      insideMargin: padding,
-      colors: MiuixCardColors(
-        color: backgroundColor ?? colors.tonalTileBg,
-        contentColor: containerFg ?? colors.textPrimary,
-      ),
-      onPressed: onTap,
-      feedbackType: onTap != null
-          ? MiuixPressFeedbackType.sink
-          : MiuixPressFeedbackType.none,
-      child: Column(
+    final shape = AelShapes.squircle(AelRadius.tile);
+    final surfaceColor = backgroundColor ?? colors.tonalTileBg;
+    final contentColor = containerFg ?? colors.textPrimary;
+    final card = DecoratedBox(
+      decoration: ShapeDecoration(color: surfaceColor, shape: shape),
+      child: Padding(
+        padding: padding,
+        child: MiuixContentColor(
+          color: contentColor,
+          child: IconTheme.merge(
+            data: IconThemeData(color: contentColor),
+            child: DefaultTextStyle.merge(
+              style: TextStyle(color: contentColor),
+              child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -152,6 +156,17 @@ class AelStatTile extends StatelessWidget {
           ],
         ],
       ),
+    ),
+    ),
+    ),
+    ),
+    );
+    if (onTap == null) return card;
+    return AelPressable(
+      onPressed: onTap,
+      feedbackType: MiuixPressFeedbackType.sink,
+      shape: shape,
+      child: card,
     );
   }
 }

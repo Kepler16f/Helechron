@@ -1,7 +1,7 @@
 import 'package:flutter/widgets.dart';
-import 'package:flutter_miuix/miuix.dart'
-    show MiuixPressFeedbackType, MiuixPressable;
+import 'package:flutter_miuix/miuix.dart' show MiuixPressFeedbackType;
 
+import 'package:celechron/design/components/ael_pressable.dart';
 import 'package:celechron/design/components/ael_shapes.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
@@ -82,10 +82,10 @@ class AelChip extends StatelessWidget {
     );
 
     if (onTap == null) return content;
-    return MiuixPressable(
+    return AelPressable(
       onPressed: onTap,
       feedbackType: MiuixPressFeedbackType.sink,
-      borderRadius: BorderRadius.circular(AelRadius.pill),
+      shape: AelShapes.squircle(AelRadius.pill),
       child: content,
     );
   }

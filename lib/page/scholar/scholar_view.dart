@@ -1,8 +1,7 @@
 import 'package:extended_sliver/extended_sliver.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
-import 'package:flutter_miuix/miuix.dart'
-    show MiuixPressFeedbackType, MiuixPressable;
+import 'package:flutter_miuix/miuix.dart' show MiuixPressFeedbackType;
 import 'package:get/get.dart';
 
 import 'package:celechron/design/components/ael_components.dart';
@@ -434,8 +433,9 @@ class ScholarPage extends StatelessWidget {
 
   Widget _buildSearchBar(BuildContext context) {
     final colors = AelTheme.colorsOf(context);
-    return MiuixPressable(
+    return AelPressable(
       feedbackType: MiuixPressFeedbackType.sink,
+      shape: AelShapes.squircle(AelRadius.pill),
       onPressed: () {
         FocusManager.instance.primaryFocus?.unfocus();
         Navigator.of(
@@ -572,8 +572,9 @@ class ScholarPage extends StatelessWidget {
                                   final selected =
                                       _scholarController.semesterIndex.value ==
                                       index;
-                                  return MiuixPressable(
+                                  return AelPressable(
                                     feedbackType: MiuixPressFeedbackType.sink,
+                                    shape: AelShapes.squircle(AelRadius.pill),
                                     onPressed: () {
                                       _scholarController.semesterIndex.value =
                                           index;
