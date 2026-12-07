@@ -290,6 +290,7 @@ class OptionController extends GetxController {
     await ZhiyunService.clearCache();
     scholar.refresh();
     pushOnGradeChange = false;
+    await clearGradeSnapshotBaseline();
     ECardWidgetMessenger.logout();
   }
 

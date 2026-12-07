@@ -20,6 +20,7 @@ import 'package:celechron/model/course.dart';
 import 'package:celechron/model/period.dart';
 
 import 'package:celechron/model/exam.dart';
+import 'package:celechron/model/semester.dart';
 import 'package:celechron/model/session.dart';
 import 'package:celechron/model/scholar.dart';
 import 'package:celechron/model/task.dart';
@@ -46,13 +47,25 @@ class CourseDetailPage extends StatelessWidget {
     String? preferredHalfTag,
     Key? key,
   }) {
-    final resolved = _findCourseWithSemester(courseId);
+    final resolved = _findCourseWithSemester(courseId, period: period);
+    String? resolvedHalfTag = preferredHalfTag;
+    if (resolvedHalfTag == null &&
+        period != null &&
+        resolved.$2 != null &&
+        resolved.$2!.name.length >= 11) {
+      final sem = resolved.$2!;
+      final weeksFromStart =
+          period.startTime.difference(sem.firstDay).inDays ~/ 7;
+      resolvedHalfTag = weeksFromStart < 8
+          ? sem.firstHalfName
+          : sem.secondHalfName;
+    }
     return CourseDetailPage._(
       course: resolved.$1,
       period: period,
       showZhiyun: showZhiyun,
-      semesterName: semesterName ?? resolved.$2,
-      preferredHalfTag: preferredHalfTag,
+      semesterName: semesterName ?? resolved.$2?.name,
+      preferredHalfTag: resolvedHalfTag,
       key: key,
     );
   }
@@ -73,30 +86,57 @@ class CourseDetailPage extends StatelessWidget {
   /// - 课程表 / 日历：传入 [Session.id]（可能为 null）
   /// - 成绩卡片：传入 [Grade.id]（选课课号，对应 [Course.grade])
   /// - 课程列表：传入 [Course.id]
-  static (Course?, String?) _findCourseWithSemester(String? courseId) {
-    if (courseId == null || courseId.isEmpty) {
+  static (Course?, Semester?) _findCourseWithSemester(
+    String? courseId, {
+    Period? period,
+  }) {
+    final hasCourseId = courseId != null && courseId.isNotEmpty;
+    final periodSummary = period?.summary.trim() ?? '';
+    if (!hasCourseId && periodSummary.isEmpty) {
       return (null, null);
     }
     try {
       final scholar = Get.find<Rx<Scholar>>(tag: 'scholar');
-      for (final semester in scholar.value.semesters) {
-        final byKey = semester.courses[courseId];
-        if (byKey != null) {
-          return (byKey, semester.name);
-        }
-        for (final candidate in semester.courses.values) {
-          if (candidate.id == courseId) {
-            return (candidate, semester.name);
+      if (hasCourseId) {
+        for (final semester in scholar.value.semesters) {
+          final byKey = semester.courses[courseId];
+          if (byKey != null) {
+            return (byKey, semester);
           }
-          if (candidate.grade?.id == courseId) {
-            return (candidate, semester.name);
-          }
-          for (final session in candidate.sessions) {
-            if (session.id != null && session.id == courseId) {
-              return (candidate, semester.name);
+          for (final candidate in semester.courses.values) {
+            if (candidate.id == courseId) {
+              return (candidate, semester);
+            }
+            if (candidate.grade?.id == courseId) {
+              return (candidate, semester);
+            }
+            for (final session in candidate.sessions) {
+              if (session.id != null && session.id == courseId) {
+                return (candidate, semester);
+              }
             }
           }
         }
+      }
+      if (periodSummary.isNotEmpty) {
+        (Course?, Semester?) fallback = (null, null);
+        for (final semester in scholar.value.semesters) {
+          final matchesSemesterDate =
+              period != null &&
+              !period.startTime.isBefore(semester.firstDay) &&
+              !period.startTime.isAfter(
+                semester.lastDay.add(const Duration(days: 14)),
+              );
+          for (final candidate in semester.courses.values) {
+            if (candidate.name == periodSummary) {
+              if (matchesSemesterDate) {
+                return (candidate, semester);
+              }
+              fallback = (candidate, semester);
+            }
+          }
+        }
+        if (fallback.$1 != null) return fallback;
       }
     } catch (error, stackTrace) {
       DiagnosticLogService.instance.record(
@@ -315,17 +355,16 @@ class CourseDetailPage extends StatelessWidget {
     if (!showZhiyun) return false;
     final now = DateTime.now();
 
-    // 1. 若当前页面传入了具体的课程节次 (period)，则判断该节次是否已经到了上课时间
-    if (period != null) {
-      if (now.isBefore(period!.startTime)) {
-        return false;
-      }
+    // 1. 若当前页面传入了具体的课程节次 (period)，已进入开课前 20 分钟直播窗口或已开课时直接展示
+    if (period != null &&
+        !now.isBefore(
+          period!.startTime.subtract(const Duration(minutes: 20)),
+        )) {
       return true;
     }
 
-    // 2. 若未传入具体节次（如从课程表网格/课程列表进入）：
-    // 检查该课程是否有任何已经到达上课时间（或已经上过）的节次；
-    // 如果该课程的所有节次都在未来（还没到上课时间），则隐藏智云课堂卡片。
+    // 2. 与“日程/课表”入口保持一致：检查该课程是否有任何已到达（或即将进入）上课时间的节次；
+    // 仅当该课程所有节次都仍在未来（尚未开课）时才隐藏智云课堂卡片。
     try {
       if (Get.isRegistered<Rx<Scholar>>(tag: 'scholar')) {
         final scholar = Get.find<Rx<Scholar>>(tag: 'scholar').value;
@@ -339,7 +378,8 @@ class CourseDetailPage extends StatelessWidget {
 
         if (coursePeriods.isNotEmpty) {
           final hasStartedAny = coursePeriods.any(
-            (p) => !now.isBefore(p.startTime),
+            (p) =>
+                !now.isBefore(p.startTime.subtract(const Duration(minutes: 20))),
           );
           if (!hasStartedAny) {
             return false;
@@ -1082,6 +1122,14 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
     );
   }
 
+  bool get _isInPeriodLiveWindow {
+    final p = widget.period;
+    if (p == null) return false;
+    final now = DateTime.now();
+    return !now.isBefore(p.startTime.subtract(const Duration(minutes: 20))) &&
+        !now.isAfter(p.endTime.add(const Duration(minutes: 30)));
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.course;
@@ -1093,17 +1141,16 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
           return const SizedBox.shrink();
         }
 
-        if (widget.period != null &&
-            DateTime.now().isBefore(widget.period!.startTime)) {
-          return const SizedBox.shrink();
-        }
-
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const SizedBox.shrink();
         }
 
         final info = snapshot.data;
-        if (info == null || (!info.isLive && !info.hasReplay)) {
+        final inLiveWindow = _isInPeriodLiveWindow;
+        if (info == null ||
+            (!info.isLive &&
+                !info.hasReplay &&
+                !(inLiveWindow && info.courseId != null))) {
           return const SizedBox.shrink();
         }
 
@@ -1280,8 +1327,8 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
           );
         }
 
-        // 状态二：整门课程智云房间直达（已确认有回放，且非单节模式）
-        if (info.courseId != null && info.hasReplay) {
+        // 状态二：整门课程智云房间直达（已确认有回放，或当前处于上课时段）
+        if (info.courseId != null && (info.hasReplay || inLiveWindow)) {
           return _buildCard(
             context: context,
             icon: AelIcons.video,
@@ -1290,7 +1337,9 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
             title: '智云课堂房间',
             tag: 'ID: ${info.courseId}',
             onTagTap: () => _showBindDialog(context, info.courseId!),
-            subtitle: '点击进入该课程专属房间，查看所有课节与回放',
+            subtitle: info.hasReplay
+                ? '点击进入该课程专属房间，查看所有课节与回放'
+                : '当前处于上课时段，点击可直达该课程智云课堂房间查看直播',
             buttons: [
               Expanded(
                 child: CupertinoButton(
@@ -1328,6 +1377,8 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
                     url: info.livingroomUrl,
                     title: '课程房间',
                     courseId: info.courseId,
+                    subId: info.subId,
+                    preferLive: inLiveWindow && !info.hasReplay,
                   ),
                 ),
               ),

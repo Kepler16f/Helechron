@@ -269,6 +269,7 @@ class TaskController extends GetxController {
             id: (task.uid.hashCode & 0x7FFFFFFF),
             title: isHomework ? '课程作业截止提醒' : '任务截止提醒',
             text: '「${task.summary}」将于 $timeDesc 截止，请尽快完成！',
+            channel: AelNotificationChannel.ddl,
           );
           notifiedSet.add(task.uid);
         }

@@ -98,6 +98,7 @@ class ExamReminderService {
           title: '考前提醒 · ${exam.name}',
           text:
               '$hh:$mm 开考（剩余约 $diffMinutes 分钟）｜$loc$seat。请带好校园卡/学生证、身份证、2B铅笔与黑色水笔！',
+          channel: AelNotificationChannel.exam,
         );
         notifiedIds.add(key);
         notifiedChanged = true;

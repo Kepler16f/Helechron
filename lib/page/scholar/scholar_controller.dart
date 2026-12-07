@@ -9,6 +9,7 @@ import 'package:celechron/model/semester.dart';
 import 'package:celechron/model/todo.dart';
 import 'package:celechron/services/scholar_widget_sync.dart';
 import 'package:celechron/services/todo_task_sync.dart';
+import 'package:celechron/worker/background_app_refresh.dart';
 
 class ScholarController extends GetxController {
   final _scholar = Get.find<Rx<Scholar>>(tag: 'scholar');
@@ -167,6 +168,9 @@ class ScholarController extends GetxController {
             _updateDurations();
             _syncWidgetData();
             TodoTaskSync.syncFromScholar();
+            unawaited(
+              syncGradeSnapshotBaseline(_scholar.value, refreshErrors: value),
+            );
             return value;
           });
     } finally {

@@ -105,17 +105,18 @@
         </FrameLayout>
     </LinearLayout>
 
-    <!-- Course title: up to 2 lines for clear readability on 2x2 widgets -->
+    <!-- Course title: strict single line with dynamic font scaling -->
     <TextView
         android:id="@+id/widget_course_name"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:ellipsize="end"
-        android:maxLines="2"
+        android:maxLines="1"
+        android:singleLine="true"
         android:text="今日暂无课程"
         android:textColor="@color/widget_text_primary"
-        android:textSize="16.5sp"
+        android:textSize="16sp"
         android:textStyle="bold" />
 
     <!-- Progress bar (shown when in class) -->

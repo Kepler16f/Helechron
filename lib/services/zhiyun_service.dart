@@ -3565,6 +3565,7 @@ class ZhiyunService {
       }
 
       if (courseId != null) {
+        String? periodMatchedSubId;
         if (targetDate != null) {
           final dateKey =
               '${targetDate.year}-${targetDate.month.toString().padLeft(2, '0')}-${targetDate.day.toString().padLeft(2, '0')}';
@@ -3617,6 +3618,7 @@ class ZhiyunService {
           }
 
           if (subId != null && subId.isNotEmpty && subId != courseId) {
+            periodMatchedSubId = subId;
             if (period != null) {
               registerSubIdMapping(
                 courseId,
@@ -3626,7 +3628,7 @@ class ZhiyunService {
                 minute: period.startTime.minute,
               );
             }
-            return _resolveVerifiedLessonReplayInfo(
+            final verified = await _resolveVerifiedLessonReplayInfo(
               courseId: courseId,
               subId: subId,
               courseName: course.name,
@@ -3635,6 +3637,11 @@ class ZhiyunService {
               targetDate: targetDate,
               period: period,
             );
+            // 仅当本节课已确认为直播或录播就绪时提前返回；
+            // 否则继续回退到整门课级别的直播探测与历史回放（与“日程/课表”入口完全打通）。
+            if (verified.isLive || verified.hasReplay) {
+              return verified;
+            }
           } else if (checkIsLive(
             item: matchedItem,
             targetDate: targetDate,
@@ -3649,19 +3656,6 @@ class ZhiyunService {
               lessonDate: targetDate,
               hasReplay: false,
               isLive: true,
-              isLessonSpecific: true,
-              livingroomUrl: buildCourseLivingroomUrl(courseId),
-            );
-          } else if (period != null || lessonDate != null) {
-            // 明确选定课节，未找到录播回放
-            return ZhiyunReplayInfo(
-              courseId: courseId,
-              subId: null,
-              courseName: course.name,
-              lessonTitle: '$shortDateKey 智云课程',
-              lessonDate: targetDate,
-              hasReplay: false,
-              isLive: false,
               isLessonSpecific: true,
               livingroomUrl: buildCourseLivingroomUrl(courseId),
             );
@@ -3736,9 +3730,11 @@ class ZhiyunService {
           (item) => checkHasReplay(item: item),
         );
 
+        final resolvedSubId =
+            liveSubId ?? (isTargetInLiveWindow ? periodMatchedSubId : null);
         return ZhiyunReplayInfo(
           courseId: courseId,
-          subId: liveSubId,
+          subId: resolvedSubId,
           courseName: course.name,
           lessonTitle: courseHasLive
               ? '${course.name} 课堂直播'
@@ -3747,8 +3743,8 @@ class ZhiyunService {
           hasReplay: courseHasAnyReplay,
           isLive: courseHasLive,
           isLessonSpecific: false,
-          livingroomUrl: liveSubId != null
-              ? buildLivingroomUrl(courseId, liveSubId)
+          livingroomUrl: resolvedSubId != null
+              ? buildLivingroomUrl(courseId, resolvedSubId)
               : buildCourseLivingroomUrl(courseId),
         );
       }

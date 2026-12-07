@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:celechron/services/mobile_native_service.dart';
 import 'package:celechron/utils/platform_features.dart';
 
+export 'package:celechron/services/mobile_native_service.dart'
+    show AelNotificationChannel;
+
 class OhosNativeService {
   OhosNativeService._();
   static final OhosNativeService instance = OhosNativeService._();
@@ -204,12 +207,15 @@ class OhosNativeService {
     required String title,
     required String text,
     String? additionalText,
+    AelNotificationChannel channel = AelNotificationChannel.general,
   }) async {
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.showNotification(
         id: id,
         title: title,
         text: text,
+        additionalText: additionalText,
+        channel: channel,
       );
     }
     try {

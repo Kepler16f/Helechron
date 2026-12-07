@@ -140,8 +140,12 @@ class _FlowPageState extends State<FlowPage> {
     };
   }
 
+  bool _canOpenCourseDetail(Period period) {
+    return period.type == PeriodType.classes || period.type == PeriodType.test;
+  }
+
   void _openPeriodDetail(BuildContext context, Period period) {
-    if (period.type != PeriodType.classes) return;
+    if (!_canOpenCourseDetail(period)) return;
     Navigator.of(context, rootNavigator: true).push(
       CupertinoPageRoute(
         builder: (context) =>
@@ -167,7 +171,7 @@ class _FlowPageState extends State<FlowPage> {
         label: isOngoing ? '进行中' : _periodTypeLabel(period.type),
         tone: isOngoing ? AelChipTone.primary : AelChipTone.neutral,
       ),
-      onTap: period.type == PeriodType.classes
+      onTap: _canOpenCourseDetail(period)
           ? () => _openPeriodDetail(context, period)
           : null,
       child: Column(
@@ -217,7 +221,7 @@ class _FlowPageState extends State<FlowPage> {
                   ],
                 ),
               ),
-              if (period.type == PeriodType.classes)
+              if (_canOpenCourseDetail(period))
                 AelHeroButton(
                   icon: AelIcons.chevronRight,
                   size: 44,
@@ -349,8 +353,8 @@ class _FlowPageState extends State<FlowPage> {
       icon: resolvePeriodIcon(period),
       iconBgColor: accent.withValues(alpha: colors.isDark ? 0.22 : 0.14),
       iconColor: accent,
-      showChevron: period.type == PeriodType.classes,
-      onTap: period.type == PeriodType.classes
+      showChevron: _canOpenCourseDetail(period),
+      onTap: _canOpenCourseDetail(period)
           ? () => _openPeriodDetail(context, period)
           : null,
     );

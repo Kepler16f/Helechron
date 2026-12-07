@@ -60,16 +60,15 @@ struct SimpleCourseWidget {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      // 中部主标题区：自适应居中排布，大字号支持最多两行完整展示课程名称
+      // 中部主标题区：自适应居中排布，严格单行并根据字数平滑缩放到完整显示课程名称
       Column() {
         Text(this.courseName)
-          .fontSize(17.5)
+          .fontSize(18)
           .maxFontSize(18.5)
-          .minFontSize(13.5)
+          .minFontSize(10.5)
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.widget_text_primary'))
-          .lineHeight(22)
-          .maxLines(2)
+          .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
       }

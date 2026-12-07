@@ -7,6 +7,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:timezone/timezone.dart' as tz;
 
+/// 本地通知渠道分类，用于 Android 端区分成绩出分、作业截止与考前提醒。
+enum AelNotificationChannel {
+  general('aelechron_default', '综合提醒'),
+  grade('helechron_grade', '成绩出分提醒'),
+  ddl('helechron_ddl', '作业与任务截止提醒'),
+  exam('helechron_exam', '考前提醒');
+
+  const AelNotificationChannel(this.id, this.label);
+
+  final String id;
+  final String label;
+}
+
 /// Android / iOS 上的原生能力实现（基于 Flutter 插件）。
 ///
 /// 接口形态与 [OhosNativeService] 中对应方法保持一致，
@@ -16,8 +29,6 @@ class MobileNativeService {
   static final MobileNativeService instance = MobileNativeService._();
 
   static const String calendarName = 'Helechron课表';
-  static const String _notificationChannelId = 'aelechron_default';
-  static const String _notificationChannelName = '成绩与 DDL 提醒';
 
   String? lastCalendarError;
   String? lastFilePickError;
@@ -283,21 +294,25 @@ class MobileNativeService {
     required String title,
     required String text,
     String? additionalText,
+    AelNotificationChannel channel = AelNotificationChannel.general,
   }) async {
     try {
       await _ensureNotificationsInitialized();
+      final body = (additionalText != null && additionalText.trim().isNotEmpty)
+          ? '$text\n${additionalText.trim()}'
+          : text;
       await _notifications.show(
         id,
         title,
-        text,
-        const NotificationDetails(
+        body,
+        NotificationDetails(
           android: AndroidNotificationDetails(
-            _notificationChannelId,
-            _notificationChannelName,
+            channel.id,
+            channel.label,
             importance: Importance.high,
             priority: Priority.high,
           ),
-          iOS: DarwinNotificationDetails(),
+          iOS: const DarwinNotificationDetails(),
         ),
       );
       return true;

@@ -693,7 +693,7 @@ class UgrsSpider implements Spider {
       }
       return value.item1?.toString();
     }).catchError((Object error, StackTrace stackTrace) =>
-            _describeRefreshFailure(error, stackTrace)));
+            _describeRefreshFailure(error, stackTrace, source: '考试')));
 
     fetches.add(_fetchWithRetry(() => _zdbk.getTranscript(_httpClient))
         .then((value) {
@@ -717,7 +717,7 @@ class UgrsSpider implements Spider {
       }
       return value.item1?.toString();
     }).catchError((Object error, StackTrace stackTrace) =>
-            _describeRefreshFailure(error, stackTrace)));
+            _describeRefreshFailure(error, stackTrace, source: '成绩')));
 
     fetches.add(_fetchWithRetry(() => _zdbk.getMajorGrade(_httpClient))
         .then((value) {
@@ -734,7 +734,7 @@ class UgrsSpider implements Spider {
 
       return value.item1?.toString();
     }).catchError((Object error, StackTrace stackTrace) =>
-            _describeRefreshFailure(error, stackTrace)));
+            _describeRefreshFailure(error, stackTrace, source: '主修')));
 
     // 作业（学在浙大）- 加上重试包装
     fetches.add(_fetchWithRetry(() => _courses.getTodo(_httpClient))
@@ -749,7 +749,7 @@ class UgrsSpider implements Spider {
       }
       return value.item1?.toString();
     }).catchError((Object error, StackTrace stackTrace) =>
-            _describeRefreshFailure(error, stackTrace)));
+            _describeRefreshFailure(error, stackTrace, source: '作业')));
 
     // getSqjl 只负责项目明细；外层记点严格按
     // getMyInfo 网络、getMyInfo 账号缓存、getSqjl 项目合计三级降级。

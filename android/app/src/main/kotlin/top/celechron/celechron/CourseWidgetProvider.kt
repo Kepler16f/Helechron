@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONArray
@@ -101,6 +102,17 @@ class CourseWidgetProvider : AppWidgetProvider() {
                 softTintColor(courseData.statusColor)
             )
             views.setTextViewText(R.id.widget_course_name, courseData.name)
+            val titleSizeSp = when {
+                courseData.name.length <= 6 -> 17f
+                courseData.name.length <= 9 -> 15f
+                courseData.name.length <= 12 -> 13.5f
+                else -> 12f
+            }
+            views.setTextViewTextSize(
+                R.id.widget_course_name,
+                TypedValue.COMPLEX_UNIT_SP,
+                titleSizeSp
+            )
             views.setTextViewText(R.id.widget_course_status, combinedStatus)
             views.setTextColor(R.id.widget_course_status, courseData.statusColor)
 
