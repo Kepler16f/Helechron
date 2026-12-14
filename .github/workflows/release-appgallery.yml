@@ -137,7 +137,7 @@ jobs:
       # 5 次重试全挂），临时切回官方源；runner 为境外 GitHub 托管机，直连无障碍
       # （同仓库 Android job 不设此变量即走 pub.dev，一直正常）。镜像修复后可改回。
       PUB_HOSTED_URL: https://pub.dev
-      FLUTTER_STORAGE_BASE_URL: https://storage.flutter-io.cn
+      FLUTTER_STORAGE_BASE_URL: https://storage.googleapis.com
       PRIVACY_POLICY_URL: ${{ vars.PRIVACY_POLICY_URL }}
       USER_AGREEMENT_URL: ${{ vars.USER_AGREEMENT_URL }}
       ICP_FILING_NUMBER: ${{ vars.ICP_FILING_NUMBER }}
