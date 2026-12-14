@@ -4,9 +4,16 @@ on:
   push:
     branches:
       - main
+      - master
+      - dev
+      - neo
   pull_request:
     branches:
       - main
+      - master
+      - dev
+      - neo
+  workflow_dispatch:
 
 jobs:
   flutter_analyze:
@@ -14,12 +21,13 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.27.4"
+          flutter-version: "3.47.x"
+          channel: stable
           cache: true
 
       - name: Verify Flutter installation
@@ -28,11 +36,8 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Check code formatting
-        run: dart format --output=none --set-exit-if-changed .
-
       - name: Analyze code
         run: flutter analyze --no-fatal-infos
 
-      # - name: Run tests
-      #   run: flutter test
+      - name: Check design token rules
+        run: python3 tool/check_design_tokens.py

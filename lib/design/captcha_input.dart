@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:celechron/design/components/ael_components.dart';
+import 'package:celechron/design/icons/ael_icons.dart';
+import 'package:celechron/design/theme/ael_theme.dart';
+import 'package:celechron/design/tokens/ael_tokens.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:celechron/utils/global.dart';
 
@@ -21,110 +25,106 @@ class ImageCodePortal {
     Uint8List currentImage = imageBytes;
     _inputController.clear();
 
-    showCupertinoModalPopup(
+    final result = await showAelBottomSheet<String>(
       context: context,
-      barrierDismissible: false, // 强制用户点击按钮
-      builder: (context) {
+      title: '安全验证',
+      subtitle: '输入下方图形验证码以继续',
+      isDismissible: false,
+      builder: (sheetContext) {
         return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return CupertinoPopupSurface(
-              child: Container(
-                color: CupertinoColors.systemBackground.resolveFrom(context),
-                width: double.infinity,
-                padding: EdgeInsets.only(
-                  left: 24,
-                  right: 24,
-                  top: 20,
-                  bottom: MediaQuery.of(context).viewInsets.bottom + 40,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text("安全验证",
-                        style: TextStyle(
-                            fontSize: 17, fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 20),
-
-                    // 图片展示与刷新
-                    GestureDetector(
-                      onTap: () async {
-                        final newImage = await onRefresh();
-                        setDialogState(() => currentImage = newImage);
-                      },
+          builder: (sheetContext, setDialogState) {
+            final colors = AelTheme.colorsOf(sheetContext);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: GestureDetector(
+                    onTap: () async {
+                      final newImage = await onRefresh();
+                      setDialogState(() => currentImage = newImage);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.all(AelSpacing.sm),
+                      decoration: ShapeDecoration(
+                        color: colors.tonalTileBg,
+                        shape: AelShapes.squircle(AelRadius.tile),
+                      ),
                       child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(AelRadius.sm),
                         child: Image.memory(
                           currentImage,
                           height: 60,
-                          width: 160,
+                          width: 168,
                           fit: BoxFit.cover,
                           errorBuilder: (c, e, s) =>
-                              const Icon(CupertinoIcons.refresh_thick),
+                              Icon(AelIcons.refresh, color: colors.primary),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    const Text("点击图片刷新",
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: CupertinoColors.secondaryLabel)),
-
-                    const SizedBox(height: 20),
-
-                    // 输入框
-                    CupertinoTextField(
-                      controller: _inputController,
-                      placeholder: "请输入验证码",
-                      autofocus: true,
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 12, horizontal: 10),
-                      textAlign: TextAlign.center,
-                      decoration: BoxDecoration(
-                        color: CupertinoColors.quaternarySystemFill,
-                        borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                const SizedBox(height: AelSpacing.xs + 2),
+                Center(
+                  child: Text(
+                    '点击图片刷新',
+                    style: TextStyle(fontSize: 12, color: colors.textSecondary),
+                  ),
+                ),
+                const SizedBox(height: AelSpacing.lg),
+                CupertinoTextField(
+                  controller: _inputController,
+                  placeholder: '请输入验证码',
+                  autofocus: true,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: AelSpacing.md,
+                    horizontal: AelSpacing.md,
+                  ),
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 16, color: colors.textPrimary),
+                  placeholderStyle: TextStyle(
+                    fontSize: 15,
+                    color: colors.textTertiary,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.tonalTileBg,
+                    borderRadius: BorderRadius.circular(AelRadius.tile),
+                  ),
+                  onSubmitted: (val) => Navigator.of(sheetContext).pop(val),
+                ),
+                const SizedBox(height: AelSpacing.lg),
+                Row(
+                  children: [
+                    Expanded(
+                      child: AelButton(
+                        variant: AelButtonVariant.tonal,
+                        expanded: true,
+                        label: '取消',
+                        onPressed: () => Navigator.of(sheetContext).pop(null),
                       ),
                     ),
-
-                    const SizedBox(height: 24),
-
-                    // 按钮组
-                    Row(
-                      children: [
-                        Expanded(
-                          child: CupertinoButton(
-                            child: const Text("取消"),
-                            onPressed: () {
-                              Navigator.pop(context);
-                              if (!completer.isCompleted) {
-                                completer.complete(null);
-                              }
-                            },
-                          ),
-                        ),
-                        Expanded(
-                          child: CupertinoButton.filled(
-                            padding: EdgeInsets.zero,
-                            child: const Text("确定"),
-                            onPressed: () {
-                              final text = _inputController.text;
-                              Navigator.pop(context);
-                              if (!completer.isCompleted) {
-                                completer.complete(text);
-                              }
-                            },
-                          ),
-                        ),
-                      ],
+                    const SizedBox(width: AelSpacing.md),
+                    Expanded(
+                      child: AelButton(
+                        expanded: true,
+                        label: '确定',
+                        onPressed: () => Navigator.of(
+                          sheetContext,
+                        ).pop(_inputController.text),
+                      ),
                     ),
                   ],
                 ),
-              ),
+              ],
             );
           },
         );
       },
     );
 
+    if (!completer.isCompleted) {
+      completer.complete(result);
+    }
     return completer.future;
   }
 }

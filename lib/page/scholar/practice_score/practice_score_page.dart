@@ -1,9 +1,21 @@
-import 'package:celechron/design/multiple_columns.dart';
+import 'package:flutter/cupertino.dart'
+    show
+        CupertinoPageScaffold,
+        CupertinoPageRoute,
+        CupertinoTextField,
+        OverlayVisibilityMode;
+import 'package:flutter/material.dart' show Divider;
+import 'package:flutter/widgets.dart';
+
+import 'package:celechron/design/components/ael_components.dart';
+import 'package:celechron/design/icons/ael_icons.dart';
 import 'package:celechron/design/native_bar_spacer.dart';
+import 'package:celechron/design/persistent_headers.dart';
+import 'package:celechron/design/theme/ael_theme.dart';
+import 'package:celechron/design/tokens/ael_tokens.dart';
 import 'package:celechron/model/practice_score_item.dart';
 import 'package:celechron/model/scholar.dart';
 import 'package:celechron/utils/practice_target_helper.dart';
-import 'package:flutter/cupertino.dart';
 
 class PracticeScoreColumns extends StatelessWidget {
   final Scholar scholar;
@@ -12,14 +24,7 @@ class PracticeScoreColumns extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget score(int categoryId, double value) => Text(
-          value.toStringAsFixed(2),
-          key: ValueKey('practice-score-category-$categoryId'),
-          style: CupertinoTheme.of(context)
-              .textTheme
-              .navTitleTextStyle
-              .copyWith(fontSize: 18, fontWeight: FontWeight.bold),
-        );
+    final colors = AelTheme.colorsOf(context);
 
     void open(int categoryId) {
       Navigator.of(context).push(
@@ -41,55 +46,56 @@ class PracticeScoreColumns extends StatelessWidget {
 
     return Column(
       children: [
-        MultipleColumns(
-          contents: [
-            score(1, scholar.pt2),
-            score(2, scholar.pt3),
-            score(3, scholar.pt4),
-          ],
-          titles: const ['二课记点', '三课记点', '四课记点'],
-          onTaps: [
-            () => open(1),
-            () => open(2),
-            () => open(3),
-          ],
-        ),
-        const SizedBox(height: 8),
         Row(
-          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            if (passed.isNotEmpty)
-              Text(
-                passed.join(' · '),
-                key: const ValueKey('practice-passed-status'),
-                style: const TextStyle(
-                  color: CupertinoColors.secondaryLabel,
-                  fontSize: 13,
-                ),
+            Expanded(
+              child: AelStatTile(
+                key: const ValueKey('practice-score-category-1'),
+                label: '二课记点',
+                value: scholar.pt2.toStringAsFixed(2),
+                onTap: () => open(1),
               ),
-            if (passed.isNotEmpty) const SizedBox(width: 12),
-            GestureDetector(
-              onTap: () => open(0),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '素拓看板',
-                    style: TextStyle(
-                      color: CupertinoColors.activeBlue.resolveFrom(context),
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                  Icon(
-                    CupertinoIcons.chevron_forward,
-                    size: 13,
-                    color: CupertinoColors.activeBlue.resolveFrom(context),
-                  ),
-                ],
+            ),
+            const SizedBox(width: AelSpacing.sm),
+            Expanded(
+              child: AelStatTile(
+                key: const ValueKey('practice-score-category-2'),
+                label: '三课记点',
+                value: scholar.pt3.toStringAsFixed(2),
+                onTap: () => open(2),
+              ),
+            ),
+            const SizedBox(width: AelSpacing.sm),
+            Expanded(
+              child: AelStatTile(
+                key: const ValueKey('practice-score-category-3'),
+                label: '四课记点',
+                value: scholar.pt4.toStringAsFixed(2),
+                onTap: () => open(3),
               ),
             ),
           ],
+        ),
+        if (passed.isNotEmpty) ...[
+          const SizedBox(height: AelSpacing.sm),
+          Text(
+            passed.join(' · '),
+            key: const ValueKey('practice-passed-status'),
+            style: TextStyle(
+              color: colors.textSecondary,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+        const SizedBox(height: AelSpacing.sm),
+        AelListRow(
+          title: '素拓看板',
+          subtitle: '查看二三四课堂实践记点详情',
+          icon: AelIcons.sparkles,
+          iconBgColor: colors.primaryContainer,
+          iconColor: colors.onPrimaryContainer,
+          onTap: () => open(0),
         ),
       ],
     );
@@ -121,19 +127,19 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
   }
 
   String _getCategoryTitle(int catId) => switch (catId) {
-        0 => '全部看板',
-        1 => '第二课堂',
-        2 => '第三课堂',
-        3 => '第四课堂',
-        _ => '素拓课堂',
-      };
+    0 => '全部看板',
+    1 => '第二课堂',
+    2 => '第三课堂',
+    3 => '第四课堂',
+    _ => '素拓课堂',
+  };
 
   double _getCategoryScore(int catId) => switch (catId) {
-        1 => widget.scholar.pt2,
-        2 => widget.scholar.pt3,
-        3 => widget.scholar.pt4,
-        _ => widget.scholar.pt2 + widget.scholar.pt3 + widget.scholar.pt4,
-      };
+    1 => widget.scholar.pt2,
+    2 => widget.scholar.pt3,
+    3 => widget.scholar.pt4,
+    _ => widget.scholar.pt2 + widget.scholar.pt3 + widget.scholar.pt4,
+  };
 
   void _showSetTargetDialog(int catId) {
     final currentTarget = PracticeTargetHelper.getTarget(catId);
@@ -141,88 +147,85 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
       text: currentTarget > 0 ? currentTarget.toStringAsFixed(2) : '',
     );
 
-    showCupertinoDialog<void>(
+    showAelDialog<void>(
       context: context,
-      builder: (ctx) => CupertinoAlertDialog(
-        title: Text('设置${_getCategoryTitle(catId)}目标记点'),
-        content: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: CupertinoTextField(
+      title: '设置${_getCategoryTitle(catId)}目标记点',
+      content: Builder(
+        builder: (ctx) {
+          final colors = AelTheme.colorsOf(ctx);
+          return CupertinoTextField(
             controller: textController,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             placeholder: '如: 4.0',
             autofocus: true,
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            onPressed: () async {
-              final nav = Navigator.of(ctx);
-              await PracticeTargetHelper.setTarget(catId, 0.0);
-              if (mounted) setState(() {});
-              nav.pop();
-            },
-            child: const Text('清除目标'),
-          ),
-          CupertinoDialogAction(
-            isDefaultAction: true,
-            onPressed: () async {
-              final nav = Navigator.of(ctx);
-              final val = double.tryParse(textController.text.trim()) ?? 0.0;
-              await PracticeTargetHelper.setTarget(catId, val);
-              if (mounted) setState(() {});
-              nav.pop();
-            },
-            child: const Text('保存'),
-          ),
-        ],
+            clearButtonMode: OverlayVisibilityMode.editing,
+            padding: const EdgeInsets.symmetric(
+              horizontal: AelSpacing.md,
+              vertical: AelSpacing.md,
+            ),
+            style: TextStyle(color: colors.textPrimary, fontSize: 15),
+            placeholderStyle: TextStyle(color: colors.textTertiary),
+            decoration: BoxDecoration(
+              color: colors.tonalTileBg,
+              borderRadius: BorderRadius.circular(AelRadius.tile),
+            ),
+          );
+        },
       ),
-    );
+      actions: [
+        const AelDialogAction<void>(
+          label: '取消',
+          variant: AelButtonVariant.tonal,
+        ),
+        AelDialogAction<void>(
+          label: '清除目标',
+          isDestructive: true,
+          onPressed: () async {
+            await PracticeTargetHelper.setTarget(catId, 0.0);
+            if (mounted) setState(() {});
+          },
+        ),
+        AelDialogAction<void>(
+          label: '保存',
+          variant: AelButtonVariant.primary,
+          onPressed: () async {
+            final val = double.tryParse(textController.text.trim()) ?? 0.0;
+            await PracticeTargetHelper.setTarget(catId, val);
+            if (mounted) setState(() {});
+          },
+        ),
+      ],
+    ).then((_) => textController.dispose());
   }
 
   Widget _buildCategorySegment() {
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: CupertinoSlidingSegmentedControl<int>(
-        groupValue: _selectedCategoryId,
-        children: const {
-          0: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Text('总览', style: TextStyle(fontSize: 13)),
-          ),
-          1: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Text('二课', style: TextStyle(fontSize: 13)),
-          ),
-          2: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Text('三课', style: TextStyle(fontSize: 13)),
-          ),
-          3: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            child: Text('四课', style: TextStyle(fontSize: 13)),
-          ),
-        },
-        onValueChanged: (val) {
-          if (val != null) setState(() => _selectedCategoryId = val);
-        },
+      child: AelSegmented<int>(
+        value: _selectedCategoryId,
+        stackedIcon: false,
+        onChanged: (val) => setState(() => _selectedCategoryId = val),
+        items: const [
+          AelSegmentItem(value: 0, label: '总览'),
+          AelSegmentItem(value: 1, label: '二课'),
+          AelSegmentItem(value: 2, label: '三课'),
+          AelSegmentItem(value: 3, label: '四课'),
+        ],
       ),
     );
   }
 
   Widget _buildTargetCard(int catId) {
+    final colors = AelTheme.colorsOf(context);
     final current = _getCategoryScore(catId);
     final target = PracticeTargetHelper.getTarget(catId);
     final hasTarget = target > 0;
     final isPassed = hasTarget && current >= target;
     final progress = hasTarget ? (current / target).clamp(0.0, 1.0) : 0.0;
 
-    return _Card(
+    return AelSectionCard(
+      padding: const EdgeInsets.all(16),
+      cornerRadius: AelRadius.tile,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -231,19 +234,31 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
             children: [
               Text(
                 '${_getCategoryTitle(catId)}目标',
-                style:
-                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                  color: colors.textPrimary,
+                ),
               ),
-              CupertinoButton(
-                padding: EdgeInsets.zero,
-                onPressed: () => _showSetTargetDialog(catId),
+              GestureDetector(
+                onTap: () => _showSetTargetDialog(catId),
                 child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
                       hasTarget ? '修改目标' : '设置目标',
-                      style: const TextStyle(fontSize: 13),
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: colors.primary,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
-                    const Icon(CupertinoIcons.chevron_forward, size: 13),
+                    const SizedBox(width: 2),
+                    Icon(
+                      AelIcons.chevronRight,
+                      size: 13,
+                      color: colors.primary,
+                    ),
                   ],
                 ),
               ),
@@ -254,48 +269,28 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
             children: [
               Text(
                 '当前 ${current.toStringAsFixed(2)}',
-                style:
-                    const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: colors.textPrimary,
+                ),
               ),
               if (hasTarget) ...[
                 Text(
                   ' / ${target.toStringAsFixed(2)}',
-                  style: const TextStyle(
-                    fontSize: 16,
-                    color: CupertinoColors.secondaryLabel,
-                  ),
+                  style: TextStyle(fontSize: 16, color: colors.textSecondary),
                 ),
               ],
               const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: (!hasTarget
-                          ? CupertinoColors.inactiveGray
-                          : (isPassed
-                              ? CupertinoColors.systemGreen
-                              : CupertinoColors.systemOrange))
-                      .resolveFrom(context)
-                      .withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  !hasTarget
-                      ? '无目标'
-                      : (isPassed
+              AelChip(
+                label: !hasTarget
+                    ? '无目标'
+                    : (isPassed
                           ? '已达标'
-                          : '未达标 (差 ${(target - current).toStringAsFixed(2)})'),
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: (!hasTarget
-                            ? CupertinoColors.secondaryLabel
-                            : (isPassed
-                                ? CupertinoColors.systemGreen
-                                : CupertinoColors.systemOrange))
-                        .resolveFrom(context),
-                  ),
-                ),
+                          : '未达标(差${(target - current).toStringAsFixed(2)})'),
+                tone: !hasTarget
+                    ? AelChipTone.neutral
+                    : (isPassed ? AelChipTone.success : AelChipTone.warning),
               ),
             ],
           ),
@@ -305,14 +300,12 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
               borderRadius: BorderRadius.circular(4),
               child: Container(
                 height: 6,
-                color: CupertinoColors.systemFill.resolveFrom(context),
+                color: colors.tonalTileBg,
                 alignment: Alignment.centerLeft,
                 child: FractionallySizedBox(
                   widthFactor: progress,
                   child: Container(
-                    color: isPassed
-                        ? CupertinoColors.systemGreen.resolveFrom(context)
-                        : CupertinoColors.systemOrange.resolveFrom(context),
+                    color: isPassed ? colors.success : colors.warning,
                   ),
                 ),
               ),
@@ -324,6 +317,7 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
   }
 
   Widget _buildQualityBreakdown(List<PracticeScoreItem> items) {
+    final colors = AelTheme.colorsOf(context);
     final breakdown = <String, double>{};
     for (final item in items) {
       if (item.countsTowardTotal) {
@@ -335,13 +329,19 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
 
     return Padding(
       padding: const EdgeInsets.only(top: 12),
-      child: _Card(
+      child: AelSectionCard(
+        padding: const EdgeInsets.all(16),
+        cornerRadius: AelRadius.tile,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
+            Text(
               '素质类型记点统计',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                fontSize: 15,
+                color: colors.textPrimary,
+              ),
             ),
             const SizedBox(height: 10),
             Wrap(
@@ -349,18 +349,23 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
               runSpacing: 8,
               children: breakdown.entries.map((entry) {
                 return Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 6,
+                  ),
                   decoration: BoxDecoration(
-                    color: CupertinoColors.systemFill.resolveFrom(context),
-                    borderRadius: BorderRadius.circular(8),
+                    color: colors.tonalTileBg,
+                    borderRadius: BorderRadius.circular(AelRadius.pill),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
                         entry.key,
-                        style: const TextStyle(fontSize: 13),
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colors.textPrimary,
+                        ),
                       ),
                       const SizedBox(width: 6),
                       Text(
@@ -368,8 +373,7 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.bold,
-                          color:
-                              CupertinoColors.activeBlue.resolveFrom(context),
+                          color: colors.primary,
                         ),
                       ),
                     ],
@@ -385,6 +389,7 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
     final allItems = widget.scholar.practiceScoreItems;
     final filteredItems = _selectedCategoryId == 0
         ? List<PracticeScoreItem>.from(allItems)
@@ -400,118 +405,192 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
         .where((item) => item.countsTowardTotal)
         .toList(growable: false);
     final inReview = filteredItems
-        .where((item) =>
-            !item.countsTowardTotal &&
-            (item.statusValue == 2 || item.statusLabel.contains('审核')))
+        .where(
+          (item) =>
+              !item.countsTowardTotal &&
+              (item.statusValue == 2 || item.statusLabel == '审核中'),
+        )
         .toList(growable: false);
     final otherExcluded = filteredItems
-        .where((item) =>
-            !item.countsTowardTotal &&
-            (item.statusValue != 2 && !item.statusLabel.contains('审核')))
+        .where(
+          (item) =>
+              !item.countsTowardTotal &&
+              item.statusValue != 2 &&
+              item.statusLabel != '审核中',
+        )
         .toList(growable: false);
 
-    return CupertinoPageScaffold(
-      navigationBar: CupertinoNavigationBar(
-        middle: Text('${_getCategoryTitle(_selectedCategoryId)}看板'),
-        trailing: CupertinoButton(
-          padding: EdgeInsets.zero,
-          onPressed: () {
-            setState(() => _sortAscending = !_sortAscending);
-          },
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                _sortAscending
-                    ? CupertinoIcons.sort_up
-                    : CupertinoIcons.sort_down,
-                size: 16,
-              ),
-              const SizedBox(width: 2),
-              Text(
-                _sortAscending ? '正序' : '倒序',
-                style: const TextStyle(fontSize: 13),
-              ),
-            ],
-          ),
-        ),
+    final summaryWidgets = <Widget>[
+      _buildCategorySegment(),
+      if (_selectedCategoryId == 0) ...[
+        _buildTargetCard(1),
+        const SizedBox(height: 10),
+        _buildTargetCard(2),
+        const SizedBox(height: 10),
+        _buildTargetCard(3),
+      ] else ...[
+        _buildTargetCard(_selectedCategoryId),
+      ],
+      const SizedBox(height: 12),
+      _SummaryCard(
+        categoryName: _selectedCategoryId == 0
+            ? '全部看板'
+            : '${_getCategoryTitle(_selectedCategoryId)}项目',
+        total: _getCategoryScore(_selectedCategoryId),
+        includedCount: included.length,
+        excludedCount: inReview.length + otherExcluded.length,
+        source: widget.scholar.practiceSummarySource,
+        detailSource: widget.scholar.practiceDataSource,
+        updatedAt: widget.scholar.practiceUpdatedAt,
+        stale: widget.scholar.practiceSummaryStale,
+        detailsStale: widget.scholar.practiceDetailsStale,
       ),
-      backgroundColor: CupertinoDynamicColor.resolve(
-        CupertinoColors.systemGroupedBackground,
-        context,
-      ),
-      child: SafeArea(
-        bottom: false,
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(
-              16,
-              12,
-              16,
-              MediaQuery.paddingOf(context).bottom +
-                  nativeBottomBarInset() +
-                  16),
-          children: [
-            _buildCategorySegment(),
-            if (_selectedCategoryId == 0) ...[
-              _buildTargetCard(1),
-              const SizedBox(height: 10),
-              _buildTargetCard(2),
-              const SizedBox(height: 10),
-              _buildTargetCard(3),
-            ] else ...[
-              _buildTargetCard(_selectedCategoryId),
-            ],
-            const SizedBox(height: 12),
-            _SummaryCard(
-              categoryName: _getCategoryTitle(_selectedCategoryId),
-              total: _getCategoryScore(_selectedCategoryId),
-              includedCount: included.length,
-              excludedCount: inReview.length + otherExcluded.length,
-              source: widget.scholar.practiceSummarySource,
-              detailSource: widget.scholar.practiceDataSource,
-              updatedAt: widget.scholar.practiceUpdatedAt,
-              stale: widget.scholar.practiceSummaryStale,
-              detailsStale: widget.scholar.practiceDetailsStale,
+      _buildQualityBreakdown(filteredItems),
+    ];
+
+    final projectWidgets = <Widget>[
+      if (!widget.scholar.practiceDetailsAvailable)
+        _NoDetailsCard(source: widget.scholar.practiceDataSource)
+      else ...[
+        _SectionTitle(title: '已计入记点项目', count: included.length),
+        if (included.isEmpty)
+          const _EmptyGroup(text: '暂无已计入记点的项目')
+        else
+          ...included.map(
+            (item) => _PracticeItemCard(
+              item: item,
+              onTap: () => _openDetail(context, item),
             ),
-            _buildQualityBreakdown(filteredItems),
-            const SizedBox(height: 16),
-            if (!widget.scholar.practiceDetailsAvailable)
-              _NoDetailsCard(source: widget.scholar.practiceDataSource)
-            else ...[
-              _SectionTitle(title: '已计入记点项目', count: included.length),
-              if (included.isEmpty)
-                const _EmptyGroup(text: '暂无已计入记点的项目')
-              else
-                ...included.map(
-                  (item) => _PracticeItemCard(
-                    item: item,
-                    onTap: () => _openDetail(context, item),
+          ),
+        const SizedBox(height: 12),
+        if (inReview.isNotEmpty) ...[
+          _SectionTitle(title: '审核中项目', count: inReview.length),
+          ...inReview.map(
+            (item) => _PracticeItemCard(
+              item: item,
+              onTap: () => _openDetail(context, item),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        _SectionTitle(title: '未计入或其他项目', count: otherExcluded.length),
+        if (otherExcluded.isEmpty && inReview.isEmpty)
+          const _EmptyGroup(text: '暂无未计入或异常项目')
+        else if (otherExcluded.isNotEmpty)
+          ...otherExcluded.map(
+            (item) => _PracticeItemCard(
+              item: item,
+              onTap: () => _openDetail(context, item),
+            ),
+          ),
+      ],
+    ];
+
+    final bottomPad =
+        MediaQuery.paddingOf(context).bottom + nativeBottomBarInset() + 16;
+
+    return CupertinoPageScaffold(
+      backgroundColor: colors.pageBg,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (AelResponsive.isWideBody(constraints.maxWidth)) {
+            return SafeArea(
+              bottom: false,
+              child: AelConstrainedWidth(
+                maxWidth: AelBreakpointSpec.maxWideContentWidth,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                      child: Row(
+                        children: [
+                          AelCircleIconButton(
+                            icon: AelIcons.back,
+                            size: 36,
+                            iconSize: 18,
+                            tooltip: '返回',
+                            onPressed: () => Navigator.of(context).pop(),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              '${_getCategoryTitle(_selectedCategoryId)}看板',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.3,
+                                color: colors.textPrimary,
+                              ),
+                            ),
+                          ),
+                          AelChip(
+                            label: _sortAscending ? '正序' : '倒序',
+                            leadingIcon: AelIcons.filter,
+                            tone: AelChipTone.primary,
+                            onTap: () => setState(
+                              () => _sortAscending = !_sortAscending,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: AelTwoPane(
+                        masterFraction: 0.42,
+                        minMasterWidth: 320,
+                        maxMasterWidth: 460,
+                        master: ListView(
+                          padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPad),
+                          children: summaryWidgets,
+                        ),
+                        detail: ListView(
+                          padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPad),
+                          children: projectWidgets,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+
+          return CustomScrollView(
+            slivers: [
+              CelechronSliverTextHeader(
+                subtitle: '${_getCategoryTitle(_selectedCategoryId)}看板',
+                right: Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: AelChip(
+                    label: _sortAscending ? '正序' : '倒序',
+                    leadingIcon: AelIcons.filter,
+                    tone: AelChipTone.primary,
+                    onTap: () =>
+                        setState(() => _sortAscending = !_sortAscending),
                   ),
                 ),
-              const SizedBox(height: 12),
-              if (inReview.isNotEmpty) ...[
-                _SectionTitle(title: '审核中项目', count: inReview.length),
-                ...inReview.map(
-                  (item) => _PracticeItemCard(
-                    item: item,
-                    onTap: () => _openDetail(context, item),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPad),
+                sliver: SliverToBoxAdapter(
+                  child: AelConstrainedWidth(
+                    maxWidth: AelBreakpointSpec.maxDetailWidth,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ...summaryWidgets,
+                        const SizedBox(height: 16),
+                        ...projectWidgets,
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(height: 12),
-              ],
-              _SectionTitle(title: '未计入或其他项目', count: otherExcluded.length),
-              if (otherExcluded.isEmpty && inReview.isEmpty)
-                const _EmptyGroup(text: '暂无未计入或异常项目')
-              else if (otherExcluded.isNotEmpty)
-                ...otherExcluded.map(
-                  (item) => _PracticeItemCard(
-                    item: item,
-                    onTap: () => _openDetail(context, item),
-                  ),
-                ),
+              ),
             ],
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -535,6 +614,7 @@ class PracticeScoreDetailPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
     final rows = <(String, String)>[
       ('项目名称', item.projectName),
       ('获得记点', _score(item)),
@@ -549,44 +629,54 @@ class PracticeScoreDetailPage extends StatelessWidget {
       ('最近更新时间', _dateTime(item.updatedAt)),
     ];
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(middle: Text('实践项目详情')),
-      backgroundColor: CupertinoDynamicColor.resolve(
-        CupertinoColors.systemGroupedBackground,
-        context,
-      ),
-      child: SafeArea(
-        bottom: false,
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(
+      backgroundColor: colors.pageBg,
+      child: CustomScrollView(
+        slivers: [
+          const CelechronSliverTextHeader(subtitle: '实践项目详情'),
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
               16,
-              16,
+              8,
               16,
               MediaQuery.paddingOf(context).bottom +
                   nativeBottomBarInset() +
-                  16),
-          children: [
-            _Card(
-              child: Column(
-                children: [
-                  for (var index = 0; index < rows.length; index++) ...[
-                    _DetailRow(label: rows[index].$1, value: rows[index].$2),
-                    if (index != rows.length - 1) const _Divider(),
-                  ],
-                ],
-              ),
+                  16,
             ),
-            if (!item.countsTowardTotal) ...[
-              const SizedBox(height: 12),
-              const Text(
-                '该项目当前未计入总分。',
-                style: TextStyle(
-                  color: CupertinoColors.systemOrange,
-                  fontSize: 14,
+            sliver: SliverToBoxAdapter(
+              child: AelConstrainedWidth(
+                maxWidth: AelBreakpointSpec.maxDetailWidth,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    AelSectionCard(
+                      padding: const EdgeInsets.all(16),
+                      cornerRadius: AelRadius.tile,
+                      child: Column(
+                        children: [
+                          for (var index = 0; index < rows.length; index++) ...[
+                            _DetailRow(
+                              label: rows[index].$1,
+                              value: rows[index].$2,
+                            ),
+                            if (index != rows.length - 1)
+                              Divider(height: 1, color: colors.divider),
+                          ],
+                        ],
+                      ),
+                    ),
+                    if (!item.countsTowardTotal) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        '该项目当前未计入总分。',
+                        style: TextStyle(color: colors.warning, fontSize: 14),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-            ],
-          ],
-        ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -617,62 +707,68 @@ class _SummaryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _Card(
+    final colors = AelTheme.colorsOf(context);
+
+    return AelSectionCard(
+      padding: const EdgeInsets.all(16),
+      cornerRadius: AelRadius.tile,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             categoryName,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+              color: colors.textPrimary,
+            ),
           ),
           const SizedBox(height: 6),
-          const Text(
+          Text(
             '正式汇总记点',
-            style:
-                TextStyle(color: CupertinoColors.secondaryLabel, fontSize: 13),
+            style: TextStyle(color: colors.textSecondary, fontSize: 13),
           ),
           const SizedBox(height: 2),
           Text(
             total.toStringAsFixed(2),
-            style: const TextStyle(fontSize: 30, fontWeight: FontWeight.bold),
+            style: TextStyle(
+              fontSize: 30,
+              fontWeight: FontWeight.bold,
+              color: colors.textPrimary,
+            ),
           ),
           const SizedBox(height: 8),
           Text(
             '已计入 $includedCount 项 · 审核中/未计入 $excludedCount 项',
-            style: const TextStyle(fontSize: 13),
+            style: TextStyle(fontSize: 13, color: colors.textPrimary),
           ),
           const SizedBox(height: 4),
           Text(
             '记点来源：${source.label}',
-            style: const TextStyle(
-                color: CupertinoColors.secondaryLabel, fontSize: 12),
+            style: TextStyle(color: colors.textSecondary, fontSize: 12),
           ),
           const SizedBox(height: 2),
           Text(
             '项目明细来源：${detailSource.label}',
-            style: const TextStyle(
-                color: CupertinoColors.secondaryLabel, fontSize: 12),
+            style: TextStyle(color: colors.textSecondary, fontSize: 12),
           ),
           const SizedBox(height: 2),
           Text(
             '更新时间：${_dateTime(updatedAt)}',
-            style: const TextStyle(
-                color: CupertinoColors.secondaryLabel, fontSize: 12),
+            style: TextStyle(color: colors.textSecondary, fontSize: 12),
           ),
           if (stale) ...[
             const SizedBox(height: 8),
-            const Text(
+            Text(
               '当前记点使用缓存或项目合计，请在网络恢复后刷新。',
-              style:
-                  TextStyle(color: CupertinoColors.systemOrange, fontSize: 12),
+              style: TextStyle(color: colors.warning, fontSize: 12),
             ),
           ],
           if (detailsStale) ...[
             const SizedBox(height: 4),
-            const Text(
+            Text(
               '项目明细为缓存或上一次结果。',
-              style:
-                  TextStyle(color: CupertinoColors.systemOrange, fontSize: 12),
+              style: TextStyle(color: colors.warning, fontSize: 12),
             ),
           ],
         ],
@@ -688,16 +784,17 @@ class _NoDetailsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final zdbkOnly = source == PracticeDataSource.zdbkLive ||
+    final colors = AelTheme.colorsOf(context);
+    final zdbkOnly =
+        source == PracticeDataSource.zdbkLive ||
         source == PracticeDataSource.zdbkCache;
-    return _Card(
+    return AelSectionCard(
+      padding: const EdgeInsets.all(16),
+      cornerRadius: AelRadius.tile,
       child: Text(
         zdbkOnly ? '当前仅获取到旧实践汇总，暂无 getSqjl 项目明细。' : '当前 getSqjl 项目明细不可用，请稍后刷新。',
         key: const ValueKey('practice-no-details'),
-        style: const TextStyle(
-          color: CupertinoColors.secondaryLabel,
-          height: 1.5,
-        ),
+        style: TextStyle(color: colors.textSecondary, height: 1.5),
       ),
     );
   }
@@ -711,86 +808,75 @@ class _PracticeItemCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
     final counted = item.countsTowardTotal;
     final isInReview =
-        !counted && (item.statusValue == 2 || item.statusLabel.contains('审核'));
+        !counted && (item.statusValue == 2 || item.statusLabel == '审核中');
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: CupertinoButton(
+      child: AelSectionCard(
         key: ValueKey('practice-item-${item.id}'),
-        padding: EdgeInsets.zero,
-        onPressed: onTap,
-        child: _Card(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.projectName,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
+        onTap: onTap,
+        padding: const EdgeInsets.all(16),
+        cornerRadius: AelRadius.tile,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.projectName,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: colors.textPrimary,
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      counted
-                          ? item.statusLabel
-                          : (isInReview
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    counted
+                        ? item.statusLabel
+                        : (isInReview
                               ? '${item.statusLabel}（审核中）'
                               : '${item.statusLabel} · 未计入总分'),
-                      style: TextStyle(
-                        color: counted
-                            ? CupertinoColors.systemGreen
-                            : (isInReview
-                                ? CupertinoColors.systemOrange
-                                : CupertinoColors.secondaryLabel),
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                      ),
+                    style: TextStyle(
+                      color: counted
+                          ? colors.success
+                          : (isInReview
+                                ? colors.warning
+                                : colors.textSecondary),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
                     ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${item.projectType} · ${item.qualityType}',
-                      style: const TextStyle(
-                        color: CupertinoColors.secondaryLabel,
-                        fontSize: 13,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '更新于 ${_dateTime(item.updatedAt)}',
-                      style: const TextStyle(
-                        color: CupertinoColors.tertiaryLabel,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '${item.projectType} · ${item.qualityType}',
+                    style: TextStyle(color: colors.textSecondary, fontSize: 13),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '更新于 ${_dateTime(item.updatedAt)}',
+                    style: TextStyle(color: colors.textTertiary, fontSize: 12),
+                  ),
+                ],
               ),
-              const SizedBox(width: 12),
-              Text(
-                '${counted ? '+' : ''}${_score(item)}',
-                style: TextStyle(
-                  color: counted
-                      ? CupertinoColors.systemGreen
-                      : CupertinoColors.label,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
+            ),
+            const SizedBox(width: 12),
+            Text(
+              '${counted ? '+' : ''}${_score(item)}',
+              style: TextStyle(
+                color: counted ? colors.success : colors.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
               ),
-              const SizedBox(width: 4),
-              const Icon(
-                CupertinoIcons.chevron_forward,
-                size: 14,
-                color: CupertinoColors.tertiaryLabel,
-              ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 4),
+            Icon(AelIcons.chevronRight, size: 14, color: colors.textTertiary),
+          ],
         ),
       ),
     );
@@ -804,17 +890,20 @@ class _SectionTitle extends StatelessWidget {
   const _SectionTitle({required this.title, required this.count});
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
-        child: Text(
-          '$title（$count）',
-          style: const TextStyle(
-            color: CupertinoColors.secondaryLabel,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-          ),
+  Widget build(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
+      child: Text(
+        '$title（$count）',
+        style: TextStyle(
+          color: colors.textSecondary,
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
         ),
-      );
+      ),
+    );
+  }
 }
 
 class _EmptyGroup extends StatelessWidget {
@@ -823,42 +912,13 @@ class _EmptyGroup extends StatelessWidget {
   const _EmptyGroup({required this.text});
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 8, 4, 18),
-        child: Text(
-          text,
-          style: const TextStyle(color: CupertinoColors.secondaryLabel),
-        ),
-      );
-}
-
-class _Card extends StatelessWidget {
-  final Widget child;
-
-  const _Card({required this.child});
-
-  @override
-  Widget build(BuildContext context) => Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: CupertinoDynamicColor.resolve(
-            CupertinoColors.secondarySystemGroupedBackground,
-            context,
-          ),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: DefaultTextStyle(
-          style: TextStyle(
-            color: CupertinoDynamicColor.resolve(
-              CupertinoColors.label,
-              context,
-            ),
-            fontSize: 15,
-          ),
-          child: child,
-        ),
-      );
+  Widget build(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 8, 4, 18),
+      child: Text(text, style: TextStyle(color: colors.textSecondary)),
+    );
+  }
 }
 
 class _DetailRow extends StatelessWidget {
@@ -868,37 +928,28 @@ class _DetailRow extends StatelessWidget {
   const _DetailRow({required this.label, required this.value});
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SizedBox(
-              width: 112,
-              child: Text(
-                label,
-                style: const TextStyle(color: CupertinoColors.secondaryLabel),
-              ),
+  Widget build(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 112,
+            child: Text(label, style: TextStyle(color: colors.textSecondary)),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: TextStyle(color: colors.textPrimary),
             ),
-            Expanded(
-              child: Text(value, textAlign: TextAlign.right),
-            ),
-          ],
-        ),
-      );
-}
-
-class _Divider extends StatelessWidget {
-  const _Divider();
-
-  @override
-  Widget build(BuildContext context) => Container(
-        height: 0.5,
-        color: CupertinoDynamicColor.resolve(
-          CupertinoColors.separator,
-          context,
-        ),
-      );
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 String _score(PracticeScoreItem item) => item.score.isFinite && item.score >= 0

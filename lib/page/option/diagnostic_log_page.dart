@@ -1,8 +1,13 @@
+import 'package:celechron/design/components/ael_components.dart';
+import 'package:celechron/design/icons/ael_icons.dart';
 import 'package:celechron/design/native_bar_spacer.dart';
+import 'package:celechron/design/theme/ael_theme.dart';
+import 'package:celechron/design/tokens/ael_tokens.dart';
 import 'package:celechron/services/diagnostic_log_service.dart';
 import 'package:celechron/services/diagnostic_report.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 class DiagnosticLogPage extends StatefulWidget {
   final String version;
@@ -106,41 +111,18 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
   }
 
   Future<void> _confirmClear() async {
-    final confirmed = await showCupertinoDialog<bool>(
+    final confirmed = await showAelConfirmDialog(
       context: context,
-      builder: (dialogContext) => CupertinoAlertDialog(
-        title: const Text('确定清空测试日志？'),
-        content: const Text('清空后，当前保存的诊断记录将无法在 App 内恢复。'),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('清空'),
-          ),
-        ],
-      ),
+      title: '确定清空测试日志？',
+      message: '清空后，当前保存的诊断记录将无法在 App 内恢复。',
+      confirmLabel: '清空',
+      isDestructive: true,
     );
-    if (confirmed == true && mounted) await _clear();
+    if (confirmed && mounted) await _clear();
   }
 
   Future<void> _showMessage(String title, String message) {
-    return showCupertinoDialog<void>(
-      context: context,
-      builder: (dialogContext) => CupertinoAlertDialog(
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('确定'),
-          ),
-        ],
-      ),
-    );
+    return showAelAlertDialog(context: context, title: title, message: message);
   }
 
   void _setMode(int value) {
@@ -155,54 +137,77 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
     return CupertinoPageScaffold(
-      navigationBar: const CupertinoNavigationBar(
-        middle: Text('诊断与测试'),
-      ),
+      backgroundColor: colors.pageBg,
       child: SafeArea(
         bottom: false,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Semantics(
-                label: '诊断日志显示模式',
-                child: SizedBox(
-                  width: double.infinity,
-                  child: CupertinoSlidingSegmentedControl<int>(
+        child: AelConstrainedWidth(
+          maxWidth: AelBreakpointSpec.maxDetailWidth,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 16, 4),
+                child: Row(
+                  children: [
+                    AelCircleIconButton(
+                      icon: AelIcons.back,
+                      size: 36,
+                      iconSize: 18,
+                      tooltip: '返回',
+                      onPressed: () {
+                        final onBack = AelEmbeddedBackScope.maybeOf(context);
+                        if (onBack != null) {
+                          onBack();
+                        } else {
+                          Navigator.of(context).pop();
+                        }
+                      },
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '诊断与测试',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.3,
+                          color: colors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                child: Semantics(
+                  label: '诊断日志显示模式',
+                  child: AelSegmented<int>(
                     key: const ValueKey('diagnostic-mode-switch'),
-                    groupValue: _mode,
-                    children: const {
-                      0: Padding(
-                        padding:
-                            EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-                        child: Text('易读报告'),
-                      ),
-                      1: Padding(
-                        padding:
-                            EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-                        child: Text('原始日志'),
-                      ),
-                    },
-                    onValueChanged: (value) {
-                      if (value != null) _setMode(value);
-                    },
+                    stackedIcon: false,
+                    value: _mode,
+                    items: const [
+                      AelSegmentItem(value: 0, label: '易读报告'),
+                      AelSegmentItem(value: 1, label: '原始日志'),
+                    ],
+                    onChanged: _setMode,
                   ),
                 ),
               ),
-            ),
-            Expanded(
-              child: PageView(
-                key: const ValueKey('diagnostic-mode-pages'),
-                controller: _pageController,
-                onPageChanged: (value) => setState(() => _mode = value),
-                children: [
-                  _buildReadablePage(context),
-                  _buildRawPage(context),
-                ],
+              Expanded(
+                child: PageView(
+                  key: const ValueKey('diagnostic-mode-pages'),
+                  controller: _pageController,
+                  onPageChanged: (value) => setState(() => _mode = value),
+                  children: [
+                    _buildReadablePage(context),
+                    _buildRawPage(context),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -215,20 +220,17 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
     if (_bundle.reports.isEmpty) {
       return ListView(
         key: const ValueKey('readable-report-page'),
-        padding: EdgeInsets.fromLTRB(16, 16, 16,
-            MediaQuery.paddingOf(context).bottom + nativeBottomBarInset() + 16),
-        children: [
-          _card(
-            context,
-            child: const Column(
-              children: [
-                Icon(CupertinoIcons.doc_text_search, size: 36),
-                SizedBox(height: 12),
-                Text('暂无可读的刷新记录'),
-                SizedBox(height: 6),
-                Text('执行一次刷新后，这里会显示刷新结果、模块状态和关键时间线。'),
-              ],
-            ),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          MediaQuery.paddingOf(context).bottom + nativeBottomBarInset() + 16,
+        ),
+        children: const [
+          AelEmptyState(
+            icon: LucideIcons.fileSearch,
+            title: '暂无可读的刷新记录',
+            subtitle: '执行一次刷新后，这里会显示刷新结果、模块状态和关键时间线。',
           ),
         ],
       );
@@ -236,8 +238,12 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
     return CupertinoScrollbar(
       child: ListView(
         key: const ValueKey('readable-report-page'),
-        padding: EdgeInsets.fromLTRB(16, 4, 16,
-            MediaQuery.paddingOf(context).bottom + nativeBottomBarInset() + 16),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          4,
+          16,
+          MediaQuery.paddingOf(context).bottom + nativeBottomBarInset() + 16,
+        ),
         children: [
           if (_bundle.damagedLineCount > 0)
             _noticeCard(
@@ -261,7 +267,8 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
     final description = diagnosticReportDescription(report);
     return Semantics(
       container: true,
-      label: '${diagnosticOriginLabel(report.origin)}，'
+      label:
+          '${diagnosticOriginLabel(report.origin)}，'
           '${diagnosticReportTitle(report)}，'
           '${formatLocalDiagnosticTime(report.startedAtUtc)}',
       child: _card(
@@ -272,8 +279,14 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(_severityIcon(report.severity),
-                    color: statusColor, size: 24),
+                AelIconBadge(
+                  icon: _severityIcon(report.severity),
+                  size: 38,
+                  iconSize: 19,
+                  style: AelIconBadgeStyle.cookie,
+                  backgroundColor: statusColor.withValues(alpha: 0.14),
+                  iconColor: statusColor,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -292,10 +305,7 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
                         '${diagnosticOriginLabel(report.origin)} · '
                         '${formatLocalDiagnosticTime(report.startedAtUtc)}',
                         style: TextStyle(
-                          color: CupertinoDynamicColor.resolve(
-                            CupertinoColors.secondaryLabel,
-                            context,
-                          ),
+                          color: AelTheme.colorsOf(context).textSecondary,
                         ),
                       ),
                     ],
@@ -305,7 +315,10 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
             ),
             if (description != null) ...[
               const SizedBox(height: 12),
-              Text(description),
+              Text(
+                description,
+                style: TextStyle(color: AelTheme.colorsOf(context).textPrimary),
+              ),
             ],
             const SizedBox(height: 14),
             Wrap(
@@ -326,9 +339,9 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
                 spacing: 12,
                 runSpacing: 6,
                 children: [
-                  _flag('重新登录', report.relogged),
-                  _flag('重试', report.retried),
-                  _flag('缓存回退', report.cacheUsed),
+                  _flag(context, '重新登录', report.relogged),
+                  _flag(context, '重试', report.retried),
+                  _flag(context, '缓存回退', report.cacheUsed),
                 ],
               ),
             ],
@@ -344,27 +357,40 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
                     _expandedReports.add(report.refreshId);
                   }
                 }),
-                child: Text(expanded ? '收起详情' : '查看详情'),
+                child: Text(
+                  expanded ? '收起详情' : '查看详情',
+                  style: TextStyle(color: AelTheme.colorsOf(context).primary),
+                ),
               ),
             ),
             if (expanded) ...[
               _divider(context),
               if (report.modules.isNotEmpty) ...[
-                _sectionTitle('模块状态'),
+                _sectionTitle(context, '模块状态'),
                 for (final module in report.modules)
                   _moduleCard(context, module),
                 const SizedBox(height: 10),
               ],
-              _sectionTitle('关键时间线'),
+              _sectionTitle(context, '关键时间线'),
               if (report.timeline.isEmpty)
-                const Text('没有可展示的关键事件。')
+                Text(
+                  '没有可展示的关键事件。',
+                  style: TextStyle(
+                    color: AelTheme.colorsOf(context).textSecondary,
+                  ),
+                )
               else
                 for (final event in report.timeline)
                   _timelineRow(context, event),
               const SizedBox(height: 10),
-              _sectionTitle('发现的问题'),
+              _sectionTitle(context, '发现的问题'),
               if (report.issues.isEmpty)
-                const Text('未发现需要说明的问题。')
+                Text(
+                  '未发现需要说明的问题。',
+                  style: TextStyle(
+                    color: AelTheme.colorsOf(context).textSecondary,
+                  ),
+                )
               else
                 for (final issue in report.issues) _issueCard(context, issue),
             ],
@@ -375,19 +401,18 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
   }
 
   Widget _moduleCard(BuildContext context, DiagnosticModuleReport module) {
+    final colors = AelTheme.colorsOf(context);
     final color = _moduleColor(context, module.state);
     final cacheTime = module.cacheUpdatedAtUtc == null
         ? module.cacheUpdatedText
         : formatLocalDiagnosticTime(module.cacheUpdatedAtUtc!);
+    final metaStyle = TextStyle(fontSize: 13, color: colors.textSecondary);
     return Container(
       key: ValueKey('module-${module.name}'),
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: CupertinoDynamicColor.resolve(
-          CupertinoColors.tertiarySystemGroupedBackground,
-          context,
-        ),
+        color: colors.tonalTileBg,
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -398,7 +423,10 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
               Expanded(
                 child: Text(
                   module.name,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: colors.textPrimary,
+                  ),
                 ),
               ),
               Text(
@@ -408,16 +436,16 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
             ],
           ),
           const SizedBox(height: 5),
-          Text(module.reason),
+          Text(module.reason, style: TextStyle(color: colors.textPrimary)),
           const SizedBox(height: 6),
           Wrap(
             spacing: 10,
             runSpacing: 4,
             children: [
-              Text(formatModuleDuration(module)),
-              if (module.relogged) const Text('已重新登录'),
-              if (module.retried) const Text('已重试'),
-              if (cacheTime != null) Text('缓存更新于 $cacheTime'),
+              Text(formatModuleDuration(module), style: metaStyle),
+              if (module.relogged) Text('已重新登录', style: metaStyle),
+              if (module.retried) Text('已重试', style: metaStyle),
+              if (cacheTime != null) Text('缓存更新于 $cacheTime', style: metaStyle),
             ],
           ),
         ],
@@ -426,31 +454,30 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
   }
 
   Widget _timelineRow(BuildContext context, DiagnosticTimelineEvent event) {
+    final colors = AelTheme.colorsOf(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 4),
-            child: Icon(CupertinoIcons.circle_fill, size: 8),
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Icon(
+              LucideIcons.circle,
+              size: 8,
+              color: colors.textTertiary,
+            ),
           ),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(event.title),
+                Text(event.title, style: TextStyle(color: colors.textPrimary)),
                 Text(
                   '${formatLocalDiagnosticTime(event.timestampUtc)}'
                   '${event.description == null ? '' : ' · ${event.description}'}',
-                  style: TextStyle(
-                    color: CupertinoDynamicColor.resolve(
-                      CupertinoColors.secondaryLabel,
-                      context,
-                    ),
-                    fontSize: 13,
-                  ),
+                  style: TextStyle(color: colors.textSecondary, fontSize: 13),
                 ),
               ],
             ),
@@ -461,6 +488,7 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
   }
 
   Widget _issueCard(BuildContext context, DiagnosticIssue issue) {
+    final colors = AelTheme.colorsOf(context);
     final expanded = _expandedIssues.contains(issue.id);
     final stackExpanded = _expandedStacks.contains(issue.id);
     final details = issue.details;
@@ -469,12 +497,9 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: CupertinoDynamicColor.resolve(
-          issue.severity == DiagnosticIssueSeverity.error
-              ? CupertinoColors.systemRed.withValues(alpha: 0.08)
-              : CupertinoColors.tertiarySystemGroupedBackground,
-          context,
-        ),
+        color: issue.severity == DiagnosticIssueSeverity.error
+            ? colors.error.withValues(alpha: 0.08)
+            : colors.tonalTileBg,
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -482,19 +507,18 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
         children: [
           Text(
             diagnosticIssueCategoryLabel(issue.category),
-            style: TextStyle(
-              color: CupertinoDynamicColor.resolve(
-                CupertinoColors.secondaryLabel,
-                context,
-              ),
-              fontSize: 13,
-            ),
+            style: TextStyle(color: colors.textSecondary, fontSize: 13),
           ),
           const SizedBox(height: 3),
-          Text(issue.title,
-              style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text(
+            issue.title,
+            style: TextStyle(
+              fontWeight: FontWeight.w600,
+              color: colors.textPrimary,
+            ),
+          ),
           const SizedBox(height: 4),
-          Text(issue.explanation),
+          Text(issue.explanation, style: TextStyle(color: colors.textPrimary)),
           CupertinoButton(
             key: ValueKey('toggle-issue-${issue.id}'),
             padding: const EdgeInsets.only(top: 7),
@@ -505,17 +529,23 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
                 _expandedIssues.add(issue.id);
               }
             }),
-            child: Text(expanded ? '收起技术详情' : '查看技术详情'),
+            child: Text(
+              expanded ? '收起技术详情' : '查看技术详情',
+              style: TextStyle(color: colors.primary),
+            ),
           ),
           if (expanded) ...[
-            _technicalRow('refreshId', details.refreshId),
+            _technicalRow(context, 'refreshId', details.refreshId),
             _technicalRow(
-                'UTC 时间', formatUtcDiagnosticTime(details.timestampUtc)),
-            _technicalRow('HTTP 状态码', '${details.statusCode ?? '-'}'),
-            _technicalRow('请求接口', details.interfaceName),
-            _technicalRow('已脱敏 URL', details.url ?? '-'),
-            _technicalRow('异常类型', details.exceptionType ?? '-'),
-            _technicalRow('异常摘要', details.exceptionSummary ?? '-'),
+              context,
+              'UTC 时间',
+              formatUtcDiagnosticTime(details.timestampUtc),
+            ),
+            _technicalRow(context, 'HTTP 状态码', '${details.statusCode ?? '-'}'),
+            _technicalRow(context, '请求接口', details.interfaceName),
+            _technicalRow(context, '已脱敏 URL', details.url ?? '-'),
+            _technicalRow(context, '异常类型', details.exceptionType ?? '-'),
+            _technicalRow(context, '异常摘要', details.exceptionSummary ?? '-'),
             if (details.stack != null) ...[
               CupertinoButton(
                 key: ValueKey('toggle-stack-${issue.id}'),
@@ -527,12 +557,19 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
                     _expandedStacks.add(issue.id);
                   }
                 }),
-                child: Text(stackExpanded ? '隐藏堆栈' : '显示堆栈'),
+                child: Text(
+                  stackExpanded ? '隐藏堆栈' : '显示堆栈',
+                  style: TextStyle(color: colors.primary),
+                ),
               ),
               if (stackExpanded)
                 Text(
                   details.stack!,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                  style: TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    color: colors.textSecondary,
+                  ),
                 ),
             ],
           ],
@@ -552,7 +589,7 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _sectionTitle('App 与后台协调'),
+            _sectionTitle(context, 'App 与后台协调'),
             for (final event in events) _timelineRow(context, event),
           ],
         ),
@@ -561,61 +598,71 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
   }
 
   Widget _buildRawPage(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
     final displayText = _loading
         ? '正在读取日志…'
         : _logText.isEmpty
-            ? '暂无诊断日志。执行一次刷新后再试。'
-            : _logText;
+        ? '暂无诊断日志。执行一次刷新后再试。'
+        : _logText;
     return CupertinoScrollbar(
       child: ListView(
         key: const ValueKey('raw-log-page'),
-        padding: EdgeInsets.only(
-            top: 4,
-            bottom: MediaQuery.paddingOf(context).bottom +
-                nativeBottomBarInset() +
-                16),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          8,
+          16,
+          MediaQuery.paddingOf(context).bottom + nativeBottomBarInset() + 16,
+        ),
         children: [
-          CupertinoListSection.insetGrouped(
-            header: const Text('完整原始日志'),
-            footer: const Text(
-              '原始日志继续使用 UTC 时间并保留完整脱敏技术字段；'
-              '最多保留 2000 行和最近 10 个导出文件。',
-            ),
-            children: [
-              CupertinoListTile(
-                title: const Text('复制完整原始日志'),
-                onTap: _copy,
-              ),
-              CupertinoListTile(
-                title: Text(_busy ? '正在导出…' : '导出并分享 TXT'),
-                subtitle: const Text('包含易读报告和完整原始日志'),
-                onTap: _busy ? null : _export,
-              ),
-              CupertinoListTile(
-                title: const Text(
-                  '清空测试日志',
-                  style: TextStyle(color: CupertinoColors.systemRed),
+          AelSectionCard(
+            title: '完整原始日志',
+            icon: AelIcons.file,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AelListRow(
+                  icon: AelIcons.copy,
+                  iconBgColor: colors.primaryContainer,
+                  iconColor: colors.onPrimaryContainer,
+                  title: '复制完整原始日志',
+                  onTap: _copy,
                 ),
-                onTap: _confirmClear,
-              ),
-            ],
-          ),
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: 16),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: CupertinoDynamicColor.resolve(
-                CupertinoColors.secondarySystemGroupedBackground,
-                context,
-              ),
-              borderRadius: BorderRadius.circular(12),
+                const SizedBox(height: AelSpacing.sm),
+                AelListRow(
+                  icon: AelIcons.share,
+                  iconBgColor: colors.infoContainer,
+                  iconColor: colors.onInfoContainer,
+                  title: _busy ? '正在导出…' : '导出并分享 TXT',
+                  subtitle: '包含易读报告和完整原始日志',
+                  onTap: _busy ? null : _export,
+                ),
+                const SizedBox(height: AelSpacing.sm),
+                AelListRow(
+                  icon: AelIcons.delete,
+                  iconBgColor: colors.errorContainer,
+                  iconColor: colors.onErrorContainer,
+                  title: '清空测试日志',
+                  showChevron: false,
+                  onTap: _confirmClear,
+                ),
+                const SizedBox(height: AelSpacing.sm),
+                Text(
+                  '原始日志继续使用 UTC 时间并保留完整脱敏技术字段；最多保留 2000 行和最近 10 个导出文件。',
+                  style: TextStyle(fontSize: 12, color: colors.textTertiary),
+                ),
+              ],
             ),
+          ),
+          const SizedBox(height: 12),
+          AelSectionCard(
+            padding: const EdgeInsets.all(12),
             child: Text(
               displayText,
-              style: const TextStyle(
+              style: TextStyle(
                 fontFamily: 'monospace',
                 fontSize: 11,
                 height: 1.35,
+                color: colors.textPrimary,
               ),
             ),
           ),
@@ -625,29 +672,29 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
   }
 
   Widget _card(BuildContext context, {required Widget child}) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: CupertinoDynamicColor.resolve(
-          CupertinoColors.secondarySystemGroupedBackground,
-          context,
-        ),
-        borderRadius: BorderRadius.circular(14),
+    final colors = AelTheme.colorsOf(context);
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: colors.cardBg,
+        shape: AelShapes.squircle(AelRadius.card),
       ),
-      child: child,
+      child: Padding(padding: const EdgeInsets.all(14), child: child),
     );
   }
 
   Widget _noticeCard(BuildContext context, String text) {
+    final colors = AelTheme.colorsOf(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: _card(
         context,
         child: Row(
           children: [
-            const Icon(CupertinoIcons.info_circle),
+            Icon(AelIcons.info, color: colors.primary),
             const SizedBox(width: 10),
-            Expanded(child: Text(text)),
+            Expanded(
+              child: Text(text, style: TextStyle(color: colors.textPrimary)),
+            ),
           ],
         ),
       ),
@@ -655,48 +702,64 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
   }
 
   Widget _metric(BuildContext context, String label, String value) {
+    final colors = AelTheme.colorsOf(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       decoration: BoxDecoration(
-        color: CupertinoDynamicColor.resolve(
-          CupertinoColors.tertiarySystemGroupedBackground,
-          context,
-        ),
+        color: colors.tonalTileBg,
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Text('$label $value'),
+      child: Text(
+        '$label $value',
+        style: TextStyle(color: colors.textPrimary, fontSize: 13.5),
+      ),
     );
   }
 
-  Widget _flag(String label, bool enabled) {
+  Widget _flag(BuildContext context, String label, bool enabled) {
+    final colors = AelTheme.colorsOf(context);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Icon(
-          enabled
-              ? CupertinoIcons.check_mark_circled_solid
-              : CupertinoIcons.minus_circle,
+          enabled ? AelIcons.success : LucideIcons.circleMinus,
           size: 15,
+          color: enabled ? colors.success : colors.textTertiary,
         ),
         const SizedBox(width: 4),
-        Text('$label ${enabled ? '是' : '否'}'),
+        Text(
+          '$label ${enabled ? '是' : '否'}',
+          style: TextStyle(
+            color: enabled ? colors.textPrimary : colors.textSecondary,
+            fontSize: 13.5,
+          ),
+        ),
       ],
     );
   }
 
-  Widget _technicalRow(String label, String value) {
+  Widget _technicalRow(BuildContext context, String label, String value) {
+    final colors = AelTheme.colorsOf(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 5),
-      child: Text('$label：$value'),
+      child: Text(
+        '$label：$value',
+        style: TextStyle(color: colors.textSecondary, fontSize: 13),
+      ),
     );
   }
 
-  Widget _sectionTitle(String text) {
+  Widget _sectionTitle(BuildContext context, String text) {
+    final colors = AelTheme.colorsOf(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 9),
       child: Text(
         text,
-        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        style: TextStyle(
+          fontSize: 17,
+          fontWeight: FontWeight.w600,
+          color: colors.textPrimary,
+        ),
       ),
     );
   }
@@ -705,43 +768,41 @@ class _DiagnosticLogPageState extends State<DiagnosticLogPage> {
     return Container(
       height: 0.5,
       margin: const EdgeInsets.only(bottom: 14),
-      color: CupertinoDynamicColor.resolve(CupertinoColors.separator, context),
+      color: AelTheme.colorsOf(context).divider,
     );
   }
 
   Color _severityColor(
-      BuildContext context, DiagnosticReportSeverity severity) {
-    final color = switch (severity) {
-      DiagnosticReportSeverity.success => CupertinoColors.systemGreen,
-      DiagnosticReportSeverity.degraded => CupertinoColors.systemOrange,
-      DiagnosticReportSeverity.failed => CupertinoColors.systemRed,
-      DiagnosticReportSeverity.incomplete => CupertinoColors.systemYellow,
-      DiagnosticReportSeverity.coordinated => CupertinoColors.systemBlue,
+    BuildContext context,
+    DiagnosticReportSeverity severity,
+  ) {
+    final colors = AelTheme.colorsOf(context);
+    return switch (severity) {
+      DiagnosticReportSeverity.success => colors.success,
+      DiagnosticReportSeverity.degraded => colors.warning,
+      DiagnosticReportSeverity.failed => colors.error,
+      DiagnosticReportSeverity.incomplete => colors.warning,
+      DiagnosticReportSeverity.coordinated => colors.primary,
     };
-    return CupertinoDynamicColor.resolve(color, context);
   }
 
   IconData _severityIcon(DiagnosticReportSeverity severity) {
     return switch (severity) {
-      DiagnosticReportSeverity.success =>
-        CupertinoIcons.check_mark_circled_solid,
-      DiagnosticReportSeverity.degraded =>
-        CupertinoIcons.exclamationmark_triangle_fill,
-      DiagnosticReportSeverity.failed => CupertinoIcons.xmark_circle_fill,
-      DiagnosticReportSeverity.incomplete =>
-        CupertinoIcons.question_circle_fill,
-      DiagnosticReportSeverity.coordinated =>
-        CupertinoIcons.arrow_2_circlepath_circle_fill,
+      DiagnosticReportSeverity.success => AelIcons.success,
+      DiagnosticReportSeverity.degraded => AelIcons.warning,
+      DiagnosticReportSeverity.failed => LucideIcons.circleX,
+      DiagnosticReportSeverity.incomplete => LucideIcons.circleQuestionMark,
+      DiagnosticReportSeverity.coordinated => AelIcons.refresh,
     };
   }
 
   Color _moduleColor(BuildContext context, DiagnosticModuleState state) {
-    final color = switch (state) {
-      DiagnosticModuleState.liveSuccess => CupertinoColors.systemGreen,
-      DiagnosticModuleState.cache => CupertinoColors.systemOrange,
-      DiagnosticModuleState.failed => CupertinoColors.systemRed,
-      DiagnosticModuleState.notExecuted => CupertinoColors.secondaryLabel,
+    final colors = AelTheme.colorsOf(context);
+    return switch (state) {
+      DiagnosticModuleState.liveSuccess => colors.success,
+      DiagnosticModuleState.cache => colors.warning,
+      DiagnosticModuleState.failed => colors.error,
+      DiagnosticModuleState.notExecuted => colors.textSecondary,
     };
-    return CupertinoDynamicColor.resolve(color, context);
   }
 }

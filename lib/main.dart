@@ -1,16 +1,22 @@
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart' show Theme;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_miuix/miuix.dart' show MiuixTheme;
 import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:app_links/app_links.dart';
 
+import 'package:celechron/design/theme/ael_theme_controller.dart';
 import 'package:celechron/model/scholar.dart';
 import 'package:celechron/model/option.dart';
+import 'package:celechron/page/consent_page.dart';
 import 'package:celechron/page/home_page.dart';
 import 'package:celechron/page/option/ecard_pay_page.dart';
+import 'package:celechron/page/option/option_controller.dart';
+import 'package:celechron/services/consent_store.dart';
 import 'package:celechron/services/diagnostic_log_service.dart';
 import 'package:celechron/services/refresh_coordinator.dart';
 import 'package:celechron/services/scholar_widget_sync.dart';
@@ -19,6 +25,7 @@ import 'package:celechron/database/database_helper.dart';
 import 'package:celechron/utils/global.dart';
 import 'package:celechron/services/ohos_native_service.dart';
 import 'package:celechron/utils/platform_features.dart';
+import 'package:celechron/worker/mobile_background.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -36,6 +43,18 @@ void main() async {
     );
   };
 
+  // 同意隐私政策之前只初始化本地存储，不读取学校账号、不发起网络请求。
+  await Hive.initFlutter();
+  if (!await ConsentStore.hasAgreed()) {
+    runApp(ConsentApp(onAgreed: _bootstrap));
+    return;
+  }
+
+  await _bootstrap();
+}
+
+/// 完成应用初始化并启动主界面。仅在用户同意隐私政策后调用。
+Future<void> _bootstrap() async {
   ECardWidgetMessenger.installNativeHandler();
   OhosNativeService.instance.installWidgetRouteHandler(_handleWidgetRoute);
   OhosNativeService.instance.installBackPressedHandler(_handleBackPressed);
@@ -44,7 +63,6 @@ void main() async {
   await RefreshCoordinator.setForegroundActive(true);
 
   // 初始化数据库
-  await Hive.initFlutter();
   var db = Get.put(DatabaseHelper(), tag: 'db');
   await db.init();
 
@@ -55,27 +73,42 @@ void main() async {
   Get.put(db.getFlowList().obs, tag: 'flowList');
   Get.put(db.getFlowListUpdateTime().obs, tag: 'flowListLastUpdate');
   Get.put(db.getOption(), tag: 'option');
+  Get.put(AelThemeController(), tag: 'themeController');
 
-  // 将底栏样式同步到原生
   final option = Get.find<Option>(tag: 'option');
-  OhosNativeService.instance.setBottomBarStyle(
-    floating: option.bottomBarFloating.value,
-    immersiveLight: option.bottomBarImmersiveLight.value,
-    materialLevel: option.bottomBarMaterialLevel.value,
-  );
+  if (PlatformFeatures.isOhos) {
+    // 鸿蒙端保留 ArkTS 原生沉浸底栏，同步样式配置到 ArkTS
+    OhosNativeService.instance.setBottomBarStyle(
+      floating: option.bottomBarFloating.value,
+      immersiveLight: option.bottomBarImmersiveLight.value,
+      materialLevel: option.bottomBarMaterialLevel.value,
+    );
+  }
 
   Get.put(db.getFuse().obs, tag: 'fuse');
+  Get.put(OptionController(), tag: 'optionController');
 
   runApp(const CelechronApp());
 
-  // 应用级课程小组件同步：独立于页面生命周期，进程存活期间持续刷新，
-  // 保证下课能及时切换到下一节课。主动刷新走 updateForm，不计入系统
-  // 50 次/天配额，因此用 5 秒高频推送让倒计时尽量平滑；应用不在时由
-  // 原生侧 updateDuration(30min) + 边界预调度兜底。
+  // Android / iOS：注册后台定时刷新（成绩变动 / DDL 提醒）
+  unawaited(registerMobileBackgroundRefresh());
+
+  // 应用级课程小组件同步：鸿蒙端 5 秒推送支撑实时倒计时，Android/iOS 30 秒且已做按分钟与数据去重
   ScholarWidgetSync.sync();
   Timer.periodic(
-    const Duration(seconds: 5),
+    PlatformFeatures.isOhos
+        ? const Duration(seconds: 5)
+        : const Duration(seconds: 30),
     (_) => ScholarWidgetSync.sync(),
+  );
+
+  // 启动时立即将校园卡凭据（含学号密码）同步至原生 Preferences 并刷新一次付款码，
+  // 不必等待教务/学在浙大爬虫完成，保证随时切后台或被杀后小组件放大页均可独立刷码。
+  unawaited(ECardWidgetMessenger.syncCredentialsToNative());
+  unawaited(
+    ECardWidgetMessenger.update().whenComplete(
+      ECardWidgetMessenger.updatePaymentCode,
+    ),
   );
 
   var scholar = Get.find<Rx<Scholar>>(tag: 'scholar');
@@ -85,9 +118,6 @@ void main() async {
           .whenComplete(ECardWidgetMessenger.update)
           .whenComplete(ECardWidgetMessenger.updatePaymentCode),
     );
-  } else {
-    unawaited(ECardWidgetMessenger.update());
-    unawaited(ECardWidgetMessenger.updatePaymentCode());
   }
 
   // 领取冷启动时由小组件传入的待处理路由
@@ -160,8 +190,9 @@ Future<void> _consumePendingWidgetRoute() async {
   if (target == null) {
     return;
   }
-  WidgetsBinding.instance
-      .addPostFrameCallback((_) => _handleWidgetRoute(target));
+  WidgetsBinding.instance.addPostFrameCallback(
+    (_) => _handleWidgetRoute(target),
+  );
 }
 
 Future<void> _refreshRestoredScholar(Rx<Scholar> scholar) async {
@@ -189,15 +220,9 @@ Future<void> _refreshRestoredScholar(Rx<Scholar> scholar) async {
 /// 3. 弹出任何模态弹窗 (PopupRoute: ActionSheet/对话框/时间选择器等) 时自动隐藏底栏
 /// 4. 模态窗口全部关闭且回到首页后，恢复底栏显示
 class _NativeBarVisibilityObserver extends NavigatorObserver {
-  static _NativeBarVisibilityObserver? instance;
-
   final Set<Route<dynamic>> _popupRoutes = {};
   final Set<Route<dynamic>> _pageRoutes = {};
   bool _isSnackbarActive = false;
-
-  _NativeBarVisibilityObserver() {
-    instance = this;
-  }
 
   void setSnackbarActive(bool active) {
     if (_isSnackbarActive != active) {
@@ -207,8 +232,14 @@ class _NativeBarVisibilityObserver extends NavigatorObserver {
   }
 
   void _sync() {
-    // 只有在根页面（只有1个页面路由）且没有任何PopupRoute（弹窗/选择器/对话框）且无底层通知时，才显示原生底栏
-    final bool shouldShow = _pageRoutes.length <= 1 &&
+    if (!PlatformFeatures.isOhos) {
+      return;
+    }
+    // 只有在根页面（只有1个页面路由且无非首屏路由）且没有任何PopupRoute（弹窗/选择器/对话框）且无底层通知时，才显示原生底栏
+    final bool hasSubRoute = _pageRoutes.any((r) => !r.isFirst);
+    final bool shouldShow =
+        !hasSubRoute &&
+        _pageRoutes.length <= 1 &&
         _popupRoutes.isEmpty &&
         !_isSnackbarActive;
     OhosNativeService.instance.setBottomBarVisible(shouldShow);
@@ -217,6 +248,9 @@ class _NativeBarVisibilityObserver extends NavigatorObserver {
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
     super.didPush(route, previousRoute);
+    if (previousRoute != null && previousRoute is! PopupRoute) {
+      _pageRoutes.add(previousRoute);
+    }
     if (route is PopupRoute) {
       _popupRoutes.add(route);
     } else {
@@ -283,15 +317,17 @@ class _CelechronAppState extends State<CelechronApp>
     // 监听AppLinks，用于跳转至付款码页面
     _initAppLinks();
 
-    // 在鸿蒙平台上尝试预热通知权限
-    if (PlatformFeatures.isOhos) {
+    // 在支持本地通知的平台上预热通知权限
+    if (PlatformFeatures.hasNotificationSupport) {
       _initOhosNotification();
     }
   }
 
   void _initOhosNotification() async {
     final option = Get.find<Option>(tag: 'option');
-    if (option.pushOnGradeChange.value || option.pushOnDdlReminder.value) {
+    if (option.pushOnGradeChange.value ||
+        option.pushOnDdlReminder.value ||
+        option.pushOnExamReminder.value) {
       await OhosNativeService.instance.requestNotificationPermission();
     }
   }
@@ -306,6 +342,13 @@ class _CelechronAppState extends State<CelechronApp>
   @override
   Future<bool> didPopRoute() async {
     return await _handleBackPressed();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   @override
@@ -345,49 +388,93 @@ class _CelechronAppState extends State<CelechronApp>
 
   @override
   Widget build(BuildContext context) {
-    var brightnessMode = Get.find<Option>(tag: 'option').brightnessMode;
-    return Obx(() => GetCupertinoApp(
-          theme: CupertinoThemeData(
-            brightness: brightnessMode.value == BrightnessMode.system
-                ? null
-                : brightnessMode.value == BrightnessMode.dark
-                    ? Brightness.dark
-                    : Brightness.light,
-            scaffoldBackgroundColor: CupertinoColors.systemBackground,
-            barBackgroundColor: CupertinoColors.systemBackground,
-          ),
-          localizationsDelegates: const [
-            GlobalMaterialLocalizations.delegate,
-            GlobalCupertinoLocalizations.delegate,
-            GlobalWidgetsLocalizations.delegate,
-          ],
-          supportedLocales: const [
-            Locale('zh'),
-            Locale('en'),
-          ],
-          locale: const Locale('zh'),
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(context).copyWith(alwaysUse24HourFormat: true),
-            child: child!,
-          ),
-          title: 'Helechron',
-          home: const HomePage(title: 'Helechron'),
-          initialRoute: '/',
-          routes: {
-            '/ecardpaypage': (context) => ECardPayPage(),
-          },
-          debugShowCheckedModeBanner: false,
-          navigatorKey: navigatorKey,
-          navigatorObservers: [_nativeBarVisibilityObserver],
-        ));
+    final option = Get.find<Option>(tag: 'option');
+    final themeController = Get.find<AelThemeController>(
+      tag: 'themeController',
+    );
+    return Obx(() {
+      final platformBrightness =
+          WidgetsBinding.instance.platformDispatcher.platformBrightness;
+      final bundle = themeController.resolveForOption(
+        option,
+        platformBrightness: platformBrightness,
+      );
+      if (PlatformFeatures.isOhos) {
+        themeController.syncNativeAccent(option, bundle);
+      }
+
+      return GetCupertinoApp(
+        theme: bundle.cupertinoTheme,
+        localizationsDelegates: const [
+          GlobalMaterialLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+        ],
+        supportedLocales: const [Locale('zh'), Locale('en')],
+        locale: const Locale('zh'),
+        builder: (context, child) {
+          final resolvedPlatformBrightness = MediaQuery.platformBrightnessOf(
+            context,
+          );
+          final effectiveBundle =
+              resolvedPlatformBrightness == platformBrightness
+              ? bundle
+              : themeController.resolveForOption(
+                  option,
+                  platformBrightness: resolvedPlatformBrightness,
+                );
+          if (PlatformFeatures.isOhos) {
+            themeController.syncNativeAccent(option, effectiveBundle);
+          }
+          final resolvedBrightness = effectiveBundle.aelTheme.colors.brightness;
+          final isDark = resolvedBrightness == Brightness.dark;
+          final overlayStyle =
+              (isDark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+                  .copyWith(
+                    statusBarColor: const Color(0x00000000),
+                    systemNavigationBarColor: const Color(0x00000000),
+                    systemNavigationBarIconBrightness: isDark
+                        ? Brightness.light
+                        : Brightness.dark,
+                  );
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: overlayStyle,
+            child: CupertinoTheme(
+              data: effectiveBundle.cupertinoTheme,
+              child: MiuixTheme(
+                data: effectiveBundle.miuixTheme,
+                child: Theme(
+                  data: effectiveBundle.materialTheme,
+                  child: MediaQuery(
+                    data: MediaQuery.of(context).copyWith(
+                      alwaysUse24HourFormat: true,
+                      platformBrightness: resolvedBrightness,
+                    ),
+                    child: child!,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+        title: 'Helechron',
+        home: const HomePage(title: 'Helechron'),
+        initialRoute: '/',
+        routes: {'/ecardpaypage': (context) => const ECardPayPage()},
+        debugShowCheckedModeBanner: false,
+        navigatorKey: navigatorKey,
+        navigatorObservers: [_nativeBarVisibilityObserver],
+      );
+    });
   }
 
   void _initAppLinks() {
     final appLinks = AppLinks();
     appLinks.uriLinkStream.listen((uri) {
       if (uri.toString() == 'celechron://ecardpaypage') {
-        navigator?.popUntil((route) =>
-            !(route.settings.name?.endsWith('ecardpaypage') ?? false));
+        navigator?.popUntil(
+          (route) => !(route.settings.name?.endsWith('ecardpaypage') ?? false),
+        );
         navigator?.pushNamed('/ecardpaypage');
       }
     });

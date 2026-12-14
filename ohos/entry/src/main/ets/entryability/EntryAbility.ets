@@ -1,20 +1,22 @@
 import { FlutterAbility, FlutterEngine, MethodChannel, MethodCall, MethodResult } from '@ohos/flutter_ohos';
 import { GeneratedPluginRegistrant } from '../plugins/GeneratedPluginRegistrant';
-import { Want, AbilityConstant } from '@kit.AbilityKit';
+import { Want, AbilityConstant, wantConstant } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { formBindingData, formProvider } from '@kit.FormKit';
-import { picker, fileIo } from '@kit.CoreFileKit';
+import { picker, fileIo, fileUri } from '@kit.CoreFileKit';
+import { systemShare } from '@kit.ShareKit';
+import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import notificationManager from '@ohos.notificationManager';
 import { calendarManager } from '@kit.CalendarKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import reminderAgentManager from '@ohos.reminderAgentManager';
 import abilityAccessCtrl, { Permissions } from '@ohos.abilityAccessCtrl';
 import bundleManager from '@ohos.bundle.bundleManager';
 import hilog from '@ohos.hilog';
 import preferences from '@ohos.data.preferences';
 import { buildCourseFormData, scheduleNextBoundary, refreshLiveMarker, PRECISION_EXACT } from '../widget/CourseStateHelper';
-import { buildSimpleCourseFormData } from '../widget/SimpleCourseStateHelper';
+import { buildSimpleCourseFormData, scheduleSimpleBoundary } from '../widget/SimpleCourseStateHelper';
 
 const DOMAIN = 0x0000;
 const TAG = 'HelechronNative';
@@ -93,6 +95,18 @@ export default class EntryAbility extends FlutterAbility {
       hilog.warn(DOMAIN, TAG, `eventHub.on EVENT_BACK_PRESS failed: ${JSON.stringify(e)}`);
     }
 
+    // 监听应用内播放器关闭事件并同步通知 Flutter 收起卡片内嵌播放槽
+    try {
+      this.context.eventHub.on('inAppVideoClosed', () => {
+        this.methodChannel?.invokeMethod('onInAppVideoClosed', null);
+      });
+      this.context.eventHub.on('inAppVideoPipChanged', (active: boolean) => {
+        this.methodChannel?.invokeMethod('onInAppVideoPipChanged', { active: active === true });
+      });
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, `eventHub.on inAppVideoClosed failed: ${JSON.stringify(e)}`);
+    }
+
     // 冷启动时若由小组件拉起，记录目标路由，等待 Dart 侧主动领取
     this.captureRouteFromWant(this.launchWant);
   }
@@ -103,20 +117,34 @@ export default class EntryAbility extends FlutterAbility {
       const floatingRaw = (await prefs.get('bottomBarFloating', '0')) as string;
       const immersiveRaw = (await prefs.get('bottomBarImmersiveLight', '0')) as string;
       const levelRaw = (await prefs.get('bottomBarMaterialLevel', 10)) as number;
+      const primaryHexRaw = (await prefs.get('themePrimaryHex', '')) as string;
       const floating = floatingRaw === '1';
       const immersiveLight = immersiveRaw === '1' && floating;
       const materialLevel = typeof levelRaw === 'number' ? levelRaw : 10;
+      const themePrimaryHex = typeof primaryHexRaw === 'string' ? primaryHexRaw : '';
       AppStorage.setOrCreate('bottomBarFloating', floating);
       AppStorage.setOrCreate('bottomBarImmersiveLight', immersiveLight);
       AppStorage.setOrCreate('bottomBarMaterialLevel', materialLevel);
+      AppStorage.setOrCreate('themePrimaryHex', themePrimaryHex);
       AppStorage.setOrCreate('bottomBarCurrentTab', 0);
+      AppStorage.setOrCreate('bottomBarHidden', false);
+      AppStorage.setOrCreate('inAppVideoVisible', false);
+      AppStorage.setOrCreate('inAppVideoPipActive', false);
+      AppStorage.setOrCreate('inAppVideoUrl', '');
+      AppStorage.setOrCreate('inAppVideoTitle', '智云课堂');
       hilog.info(DOMAIN, TAG, `initAppStorageFromPrefs: floating=${floating}, immersiveLight=${immersiveLight}, materialLevel=${materialLevel}`);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, `initAppStorageFromPrefs failed: ${JSON.stringify(e)}`);
       AppStorage.setOrCreate('bottomBarFloating', false);
       AppStorage.setOrCreate('bottomBarImmersiveLight', false);
       AppStorage.setOrCreate('bottomBarMaterialLevel', 10);
+      AppStorage.setOrCreate('themePrimaryHex', '');
       AppStorage.setOrCreate('bottomBarCurrentTab', 0);
+      AppStorage.setOrCreate('bottomBarHidden', false);
+      AppStorage.setOrCreate('inAppVideoVisible', false);
+      AppStorage.setOrCreate('inAppVideoPipActive', false);
+      AppStorage.setOrCreate('inAppVideoUrl', '');
+      AppStorage.setOrCreate('inAppVideoTitle', '智云课堂');
     }
   }
 
@@ -153,7 +181,7 @@ export default class EntryAbility extends FlutterAbility {
   /// 直接由原生把课程与付款码小组件刷新到最新状态（不经过 Dart）。
   private async pushAllWidgets(): Promise<void> {
     try {
-      const prefs = await this.getWidgetPrefs();
+      const prefs = await this.getWidgetPrefs(true);
       const courseIds = ((await prefs.get('course_form_ids', '')) as string)
         .split(',').filter(id => id.length > 0);
       if (courseIds.length > 0) {
@@ -304,6 +332,736 @@ export default class EntryAbility extends FlutterAbility {
     }
   }
 
+  /// 打开系统文档选择器选择任意文件（作业提交附件用）。
+  /// 返回文件名、大小与文件二进制字节数组，支持各类作业附件。
+  private async pickAnyFile(result: MethodResult): Promise<void> {
+    try {
+      const documentSelectOptions = new picker.DocumentSelectOptions();
+      documentSelectOptions.maxSelectNumber = 1;
+      const documentPicker = new picker.DocumentViewPicker();
+      const uris: Array<string> = await documentPicker.select(documentSelectOptions);
+      if (uris.length === 0) {
+        result.success(null);
+        return;
+      }
+      const uri = uris[0];
+      const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+      try {
+        const stat = await fileIo.stat(file.fd);
+        const maxBytes = 100 * 1024 * 1024;
+        if (stat.size <= 0 || stat.size > maxBytes) {
+          hilog.warn(DOMAIN, TAG, `pickAnyFile: invalid file size ${stat.size}`);
+          result.error('PICK_FILE_ERROR', '文件为空或超过 100MB，无法选择', null);
+          return;
+        }
+        const buffer = new ArrayBuffer(stat.size);
+        await fileIo.read(file.fd, buffer);
+        let name = uri;
+        const slashIndex = uri.lastIndexOf('/');
+        if (slashIndex >= 0) {
+          name = uri.substring(slashIndex + 1);
+        }
+        try {
+          name = decodeURIComponent(name);
+        } catch (e) {
+          // ignore
+        }
+        hilog.info(DOMAIN, TAG, `pickAnyFile: picked ${name}, ${stat.size} bytes`);
+        const pickedMap: Record<string, Object> = {
+          'name': name,
+          'size': stat.size,
+          'bytes': new Uint8Array(buffer),
+        };
+        result.success(pickedMap);
+      } finally {
+        await fileIo.close(file);
+      }
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `pickAnyFile failed: ${JSON.stringify(err)}`);
+      result.error('PICK_FILE_ERROR', JSON.stringify(err), null);
+    }
+  }
+
+  /// 打开系统文档选择器选择任意文件（作业提交附件用，支持一次多选）。
+  /// 返回包含文件名、大小与文件二进制字节数组的列表。
+  private async pickAnyFiles(call: MethodCall, result: MethodResult): Promise<void> {
+    try {
+      const maxArg = call.argument('maxCount') as number;
+      const maxSelectNumber = (typeof maxArg === 'number' && maxArg > 0) ? maxArg : 10;
+      const documentSelectOptions = new picker.DocumentSelectOptions();
+      documentSelectOptions.maxSelectNumber = maxSelectNumber;
+      const documentPicker = new picker.DocumentViewPicker();
+      const uris: Array<string> = await documentPicker.select(documentSelectOptions);
+      if (uris === null || uris === undefined || uris.length === 0) {
+        result.success([]);
+        return;
+      }
+      const filesList: Array<Record<string, Object>> = [];
+      const maxBytes = 100 * 1024 * 1024;
+      for (const uri of uris) {
+        try {
+          const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+          try {
+            const stat = await fileIo.stat(file.fd);
+            if (stat.size <= 0 || stat.size > maxBytes) {
+              hilog.warn(DOMAIN, TAG, `pickAnyFiles: invalid file size ${stat.size} for ${uri}`);
+              continue;
+            }
+            const buffer = new ArrayBuffer(stat.size);
+            await fileIo.read(file.fd, buffer);
+            let name = uri;
+            const slashIndex = uri.lastIndexOf('/');
+            if (slashIndex >= 0) {
+              name = uri.substring(slashIndex + 1);
+            }
+            try {
+              name = decodeURIComponent(name);
+            } catch (e) {
+              // ignore
+            }
+            hilog.info(DOMAIN, TAG, `pickAnyFiles: picked ${name}, ${stat.size} bytes`);
+            filesList.push({
+              'name': name,
+              'size': stat.size,
+              'bytes': new Uint8Array(buffer),
+            });
+          } finally {
+            await fileIo.close(file);
+          }
+        } catch (fileErr) {
+          hilog.error(DOMAIN, TAG, `pickAnyFiles: error reading file ${uri}: ${JSON.stringify(fileErr)}`);
+        }
+      }
+      result.success(filesList);
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `pickAnyFiles failed: ${JSON.stringify(err)}`);
+      result.error('PICK_FILE_ERROR', JSON.stringify(err), null);
+    }
+  }
+
+  private async loadPickedDirUriMap(): Promise<Record<string, string>> {
+    try {
+      const prefs = await this.getWidgetPrefs();
+      const raw = await prefs.get('picked_dir_uri_map', '{}') as string;
+      if (raw && raw.length > 0) {
+        return JSON.parse(raw) as Record<string, string>;
+      }
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, `loadPickedDirUriMap failed: ${JSON.stringify(e)}`);
+    }
+    return {};
+  }
+
+  private normalizeDirKey(rawPath: string): string {
+    const trimmed = rawPath.trim();
+    if (trimmed.length > 1 && trimmed.endsWith('/')) {
+      return trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  private resolvePathFromUri(rawUri: string): string {
+    try {
+      const resolved = new fileUri.FileUri(rawUri).path;
+      if (resolved && resolved.length > 0) {
+        return this.normalizeDirKey(resolved);
+      }
+    } catch (convErr) {
+      hilog.warn(DOMAIN, TAG, `FileUri path convert fallback: ${JSON.stringify(convErr)}`);
+    }
+    return this.normalizeDirKey(rawUri);
+  }
+
+  private async savePickedDirUriMapping(displayPath: string, rawUri: string): Promise<void> {
+    try {
+      const map = await this.loadPickedDirUriMap();
+      const normKey = this.normalizeDirKey(displayPath);
+      map[normKey] = rawUri;
+      if (displayPath !== normKey) {
+        map[displayPath] = rawUri;
+      }
+      const prefs = await this.getWidgetPrefs();
+      await prefs.put('picked_dir_uri_map', JSON.stringify(map));
+      await prefs.flush();
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, `savePickedDirUriMapping failed: ${JSON.stringify(e)}`);
+    }
+  }
+
+  private buildWriteCandidates(targetDir: string, mappedUri: string, fileName: string): Array<string> {
+    const candidates: Array<string> = [];
+    const pushUnique = (val: string): void => {
+      if (val.length > 0 && candidates.indexOf(val) < 0) {
+        candidates.push(val);
+      }
+    };
+    const trimmedDir = this.normalizeDirKey(targetDir);
+    if (trimmedDir.indexOf('/') === 0) {
+      pushUnique(`${trimmedDir}/${fileName}`);
+    }
+    if (mappedUri.length > 0) {
+      const trimmedUri = mappedUri.endsWith('/') ? mappedUri.substring(0, mappedUri.length - 1) : mappedUri;
+      const encodedUri = `${trimmedUri}/${encodeURIComponent(fileName)}`;
+      try {
+        const resolvedFilePath = new fileUri.FileUri(encodedUri).path;
+        if (resolvedFilePath && resolvedFilePath.length > 0) {
+          pushUnique(resolvedFilePath);
+        }
+      } catch (_) {
+        // ignore
+      }
+      pushUnique(encodedUri);
+      pushUnique(`${trimmedUri}/${fileName}`);
+    }
+    return candidates;
+  }
+
+  private async probeDirectoryWritable(dirPath: string, rawUri: string): Promise<boolean> {
+    const probeName = `.helechron_probe_${Date.now()}.tmp`;
+    const candidates = this.buildWriteCandidates(dirPath, rawUri, probeName);
+    for (const candidate of candidates) {
+      try {
+        const f = await fileIo.open(
+          candidate,
+          fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+        );
+        await fileIo.close(f);
+        try {
+          const unlinkTarget = candidate.indexOf('file://') === 0
+            ? this.resolvePathFromUri(candidate)
+            : candidate;
+          await fileIo.unlink(unlinkTarget);
+        } catch (_) {
+          // ignore probe cleanup error
+        }
+        return true;
+      } catch (probeErr) {
+        hilog.warn(DOMAIN, TAG, `probeDirectoryWritable candidate ${candidate} failed: ${JSON.stringify(probeErr)}`);
+      }
+    }
+    return false;
+  }
+
+  /// 通过 HarmonyOS 官方 DocumentPickerMode.DOWNLOAD 获取公共下载目录（Download/<bundleName>）的直接读写授权。
+  /// 该模式免去逐文件“另存为”弹窗，授权后可直接创建并写入多个文件且在系统文件管理器“下载”中可见。
+  private async authorizeDownloadPublicDir(): Promise<string | null> {
+    try {
+      const saveOptions = new picker.DocumentSaveOptions();
+      saveOptions.pickerMode = picker.DocumentPickerMode.DOWNLOAD;
+      const documentPicker = new picker.DocumentViewPicker(this.context);
+      const uris: Array<string> = await documentPicker.save(saveOptions);
+      if (uris && uris.length > 0 && uris[0].length > 0) {
+        const rawUri = uris[0];
+        const dirPath = this.resolvePathFromUri(rawUri);
+        await this.savePickedDirUriMapping(dirPath, rawUri);
+        try {
+          const prefs = await this.getWidgetPrefs();
+          await prefs.put('ohos_download_public_dir', dirPath);
+          await prefs.flush();
+        } catch (_) {
+          // ignore
+        }
+        hilog.info(DOMAIN, TAG, `authorizeDownloadPublicDir succeeded: path=${dirPath}, uri=${rawUri}`);
+        return dirPath;
+      }
+      return null;
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, `authorizeDownloadPublicDir failed: ${JSON.stringify(err)}`);
+      return null;
+    }
+  }
+
+  /// 选择可稳定直接写入的保存文件夹：
+  /// - 2in1 桌面设备支持 DocumentSelectMode.FOLDER 目录级写入授权，选中后立即探针校验可写性；
+  /// - 手机/平板端鸿蒙安全沙箱限制 FOLDER 模式直接创建新文件，直接使用官方 DocumentPickerMode.DOWNLOAD
+  ///   授权公共下载目录，避免下载完成后再次弹出系统“另存为”保存文件夹窗口。
+  private async pickDirectory(result: MethodResult): Promise<void> {
+    let isTwoInOne = false;
+    try {
+      isTwoInOne = deviceInfo.deviceType === '2in1';
+    } catch (_) {
+      isTwoInOne = false;
+    }
+
+    if (isTwoInOne) {
+      try {
+        const selectOptions = new picker.DocumentSelectOptions();
+        selectOptions.selectMode = picker.DocumentSelectMode.FOLDER;
+        selectOptions.maxSelectNumber = 1;
+        const documentPicker = new picker.DocumentViewPicker(this.context);
+        const uris: Array<string> = await documentPicker.select(selectOptions);
+        if (!uris || uris.length === 0 || uris[0].length === 0) {
+          result.success(null);
+          return;
+        }
+        const rawUri = uris[0];
+        const dirPath = this.resolvePathFromUri(rawUri);
+        if (await this.probeDirectoryWritable(dirPath, rawUri)) {
+          await this.savePickedDirUriMapping(dirPath, rawUri);
+          hilog.info(DOMAIN, TAG, `pickDirectory via FOLDER mode (verified writable): path=${dirPath}`);
+          result.success(dirPath);
+          return;
+        }
+        hilog.warn(DOMAIN, TAG, `pickDirectory FOLDER not directly writable, falling back to DOWNLOAD dir: ${dirPath}`);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, `pickDirectory FOLDER mode failed: ${JSON.stringify(e)}`);
+      }
+    }
+
+    try {
+      const downloadDir = await this.authorizeDownloadPublicDir();
+      result.success(downloadDir);
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `pickDirectory failed: ${JSON.stringify(err)}`);
+      result.error('PICK_DIR_ERROR', this.formatError(err as Object), null);
+    }
+  }
+
+  private async streamCopyFile(srcPath: string, dstUriOrPath: string): Promise<void> {
+    const srcFile = await fileIo.open(srcPath, fileIo.OpenMode.READ_ONLY);
+    try {
+      const dstFile = await fileIo.open(
+        dstUriOrPath,
+        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+      );
+      try {
+        const chunkSize = 64 * 1024;
+        const buf = new ArrayBuffer(chunkSize);
+        while (true) {
+          const readBytes = await fileIo.read(srcFile.fd, buf);
+          if (readBytes <= 0) {
+            break;
+          }
+          await fileIo.write(dstFile.fd, buf, { length: readBytes });
+        }
+      } finally {
+        await fileIo.close(dstFile);
+      }
+    } finally {
+      await fileIo.close(srcFile);
+    }
+  }
+
+  private async tryCopyToCandidates(sourcePath: string, candidates: Array<string>): Promise<string | null> {
+    for (const candidate of candidates) {
+      try {
+        await this.streamCopyFile(sourcePath, candidate);
+        if (candidate.indexOf('file://') === 0) {
+          return this.resolvePathFromUri(candidate);
+        }
+        return candidate;
+      } catch (writeErr) {
+        hilog.warn(DOMAIN, TAG, `copyFileToDirectory candidate ${candidate} failed: ${JSON.stringify(writeErr)}`);
+      }
+    }
+    return null;
+  }
+
+  /// 将已下载到临时目录的文件通过 @kit.CoreFileKit 直接写入已授权目标目录。
+  /// 若重启后 DOWNLOAD 临时权限失效或历史选择了不可直写的外部路径，自动静默续权/落盘至公共 Download 目录，
+  /// 绝不在下载完成后再次弹出系统“另存为/选择保存文件夹”窗口。
+  private async copyFileToDirectory(call: MethodCall, result: MethodResult): Promise<void> {
+    try {
+      const sourcePath = (call.argument('sourcePath') as string) || '';
+      const targetDir = (call.argument('targetDir') as string) || '';
+      const fileName = (call.argument('fileName') as string) || 'courseware_file';
+      if (sourcePath.length === 0 || targetDir.length === 0) {
+        result.success(null);
+        return;
+      }
+
+      const normTargetDir = this.normalizeDirKey(targetDir);
+      const uriMap = await this.loadPickedDirUriMap();
+      const mappedUri = uriMap[normTargetDir] || uriMap[targetDir] ||
+        (targetDir.indexOf('file://') === 0 ? targetDir : '');
+
+      const directCandidates = this.buildWriteCandidates(normTargetDir, mappedUri, fileName);
+      const directSaved = await this.tryCopyToCandidates(sourcePath, directCandidates);
+      if (directSaved !== null) {
+        result.success(directSaved);
+        return;
+      }
+
+      // 静默通过 DocumentPickerMode.DOWNLOAD 刷新公共下载目录授权（无文件夹选择弹窗）
+      const downloadDir = await this.authorizeDownloadPublicDir();
+      if (downloadDir !== null && downloadDir.length > 0) {
+        // 若目标目录本身位于公共下载目录内，刷新授权后优先写回原目录
+        if (normTargetDir.indexOf(downloadDir) === 0) {
+          const retried = await this.tryCopyToCandidates(sourcePath, directCandidates);
+          if (retried !== null) {
+            result.success(retried);
+            return;
+          }
+        }
+        const refreshedMap = await this.loadPickedDirUriMap();
+        const downloadUri = refreshedMap[downloadDir] || '';
+        const downloadCandidates = this.buildWriteCandidates(downloadDir, downloadUri, fileName);
+        const savedInDownload = await this.tryCopyToCandidates(sourcePath, downloadCandidates);
+        if (savedInDownload !== null) {
+          result.success(savedInDownload);
+          return;
+        }
+      }
+
+      // 最终兜底：写入应用私有课件目录，确保下载不丢失且不二次弹窗
+      try {
+        const fallbackDir = `${this.context.filesDir}/courseware`;
+        try {
+          await fileIo.mkdir(fallbackDir);
+        } catch (_) {
+          // directory may already exist
+        }
+        const fallbackPath = `${fallbackDir}/${fileName}`;
+        await this.streamCopyFile(sourcePath, fallbackPath);
+        result.success(fallbackPath);
+        return;
+      } catch (fallbackErr) {
+        hilog.warn(DOMAIN, TAG, `copyFileToDirectory sandbox fallback failed: ${JSON.stringify(fallbackErr)}`);
+      }
+      result.success(null);
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `copyFileToDirectory failed: ${JSON.stringify(err)}`);
+      result.success(null);
+    }
+  }
+
+  /// 拉起系统原生“打开方式”弹窗打开已下载的课件/附件文件
+  private async openFileWithSystem(call: MethodCall, result: MethodResult): Promise<void> {
+    try {
+      const filePath = (call.argument('filePath') as string) || '';
+      const rawMime = (call.argument('mimeType') as string) || '';
+      if (filePath.length === 0) {
+        result.success(false);
+        return;
+      }
+      let uri = filePath;
+      if (filePath.indexOf('file://') !== 0) {
+        uri = filePath.indexOf('/storage/Users/') === 0
+          ? `file://docs${filePath}`
+          : fileUri.getUriFromPath(filePath);
+      }
+      const mimeType = rawMime.length > 0 ? rawMime : this.inferMimeType(filePath);
+      const want: Want = {
+        action: 'ohos.want.action.viewData',
+        uri: uri,
+        type: mimeType,
+        flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION | wantConstant.Flags.FLAG_AUTH_WRITE_URI_PERMISSION
+      };
+      try {
+        await this.context.startAbility(want);
+        result.success(true);
+        return;
+      } catch (firstErr) {
+        hilog.warn(DOMAIN, TAG, `openFileWithSystem primary want failed (${JSON.stringify(firstErr)}), trying wildcard type`);
+        const fallbackWant: Want = {
+          action: 'ohos.want.action.viewData',
+          uri: uri,
+          flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION
+        };
+        await this.context.startAbility(fallbackWant);
+        result.success(true);
+      }
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `openFileWithSystem failed: ${JSON.stringify(err)}`);
+      result.success(false);
+    }
+  }
+
+  /// 调用 HarmonyOS 原生 ShareKit 系统分享面板（支持单文件与多文件批量分享）
+  private async shareFiles(call: MethodCall, result: MethodResult): Promise<void> {
+    try {
+      const paths = (call.argument('paths') as Array<string>) || [];
+      const subject = ((call.argument('subject') as string) || '').trim();
+      if (!paths || paths.length === 0) {
+        result.success(false);
+        return;
+      }
+
+      const resolvedRecords: Array<systemShare.SharedRecord> = [];
+
+      for (let i = 0; i < paths.length; i++) {
+        const rawPath = paths[i];
+        if (!rawPath || rawPath.length === 0) {
+          continue;
+        }
+        const slashIdx = rawPath.lastIndexOf('/');
+        const fileName = slashIdx >= 0 ? rawPath.substring(slashIdx + 1) : rawPath;
+
+        // 公共目录 /storage/Users/... 先尝试复制到应用沙盒 cache 子目录，确保 ShareKit 跨应用临时读取权限可靠生效
+        let sandboxPath = rawPath;
+        if (rawPath.indexOf('/storage/Users/') === 0) {
+          try {
+            const shareCacheDir = `${this.context.cacheDir}/ohos_share_batch_${i}`;
+            try {
+              fileIo.mkdirSync(shareCacheDir);
+            } catch (_) {
+              // ignore if exists
+            }
+            const safeLeaf = fileName.length > 0 ? fileName : `file_${i}`;
+            const staged = `${shareCacheDir}/${safeLeaf}`;
+            await this.streamCopyFile(`file://docs${rawPath}`, staged);
+            sandboxPath = staged;
+          } catch (stageErr) {
+            hilog.warn(DOMAIN, TAG, `shareFiles stage external copy failed: ${JSON.stringify(stageErr)}`);
+          }
+        }
+
+        let uri = sandboxPath;
+        if (sandboxPath.indexOf('file://') !== 0) {
+          uri = sandboxPath.indexOf('/storage/Users/') === 0
+            ? `file://docs${sandboxPath}`
+            : fileUri.getUriFromPath(sandboxPath);
+        }
+
+        const dotIdx = fileName.lastIndexOf('.');
+        const ext = dotIdx >= 0 ? fileName.substring(dotIdx).toLowerCase() : '';
+
+        let utdTypeId: string = utd.UniformDataType.FILE;
+        if (ext.length > 1) {
+          try {
+            const detected = utd.getUniformDataTypeByFilenameExtension(ext, utd.UniformDataType.FILE);
+            if (detected && detected.length > 0 && detected.indexOf('flex.') !== 0) {
+              const typeDesc = utd.getTypeDescriptor(detected);
+              if (typeDesc && typeDesc.belongsTo(utd.UniformDataType.FILE)) {
+                utdTypeId = detected;
+              }
+            }
+          } catch (utdErr) {
+            hilog.warn(DOMAIN, TAG, `shareFiles UTD lookup failed for ${ext}: ${JSON.stringify(utdErr)}`);
+            utdTypeId = utd.UniformDataType.FILE;
+          }
+        }
+
+        resolvedRecords.push({
+          utd: utdTypeId,
+          uri: uri,
+          title: fileName.length > 0 ? fileName : (subject.length > 0 ? subject : '课件文件')
+        });
+      }
+
+      if (resolvedRecords.length === 0) {
+        result.success(false);
+        return;
+      }
+
+      const buildShareData = (forceGenericFileUtd: boolean): systemShare.SharedData => {
+        const firstRec: systemShare.SharedRecord = forceGenericFileUtd
+          ? {
+              utd: utd.UniformDataType.FILE,
+              uri: resolvedRecords[0].uri,
+              title: resolvedRecords[0].title
+            }
+          : resolvedRecords[0];
+        const data = new systemShare.SharedData(firstRec);
+        for (let i = 1; i < resolvedRecords.length; i++) {
+          const itemRec: systemShare.SharedRecord = forceGenericFileUtd
+            ? {
+                utd: utd.UniformDataType.FILE,
+                uri: resolvedRecords[i].uri,
+                title: resolvedRecords[i].title
+              }
+            : resolvedRecords[i];
+          data.addRecord(itemRec);
+        }
+        return data;
+      };
+
+      const isBatch = resolvedRecords.length > 1;
+      hilog.info(DOMAIN, TAG, `shareFiles: launching ShareController with recordCount=${resolvedRecords.length}, isBatch=${isBatch}`);
+
+      try {
+        const controller = new systemShare.ShareController(buildShareData(false));
+        await controller.show(this.context, {
+          selectionMode: isBatch ? systemShare.SelectionMode.BATCH : systemShare.SelectionMode.SINGLE,
+          previewMode: isBatch ? systemShare.SharePreviewMode.DEFAULT : systemShare.SharePreviewMode.DETAIL
+        });
+        result.success(true);
+        return;
+      } catch (primaryErr) {
+        hilog.warn(DOMAIN, TAG, `shareFiles primary show failed: ${JSON.stringify(primaryErr)}`);
+        if (isBatch) {
+          try {
+            // 若某些特定后缀的 UTD 在 BATCH 模式下触发 1003702001，回退统一使用 general.file 类型继续多文件批量分享
+            const fallbackController = new systemShare.ShareController(buildShareData(true));
+            await fallbackController.show(this.context, {
+              selectionMode: systemShare.SelectionMode.BATCH,
+              previewMode: systemShare.SharePreviewMode.DEFAULT
+            });
+            result.success(true);
+            return;
+          } catch (batchErr) {
+            hilog.error(DOMAIN, TAG, `shareFiles uniform-FILE BATCH fallback failed: ${JSON.stringify(batchErr)}`);
+          }
+        }
+      }
+      result.success(false);
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `shareFiles failed: ${JSON.stringify(err)}`);
+      result.success(false);
+    }
+  }
+
+  /// 检查已保存文件是否仍然存在：确认存在返回 true，确认已删除返回 false，无法因沙箱权限判定返回 null
+  private async checkSavedFileExists(call: MethodCall, result: MethodResult): Promise<void> {
+    const filePath = ((call.argument('filePath') as string) || '').trim();
+    if (filePath.length === 0) {
+      result.success(false);
+      return;
+    }
+    let target = filePath;
+    if (filePath.indexOf('/storage/Users/') === 0) {
+      target = `file://docs${filePath}`;
+    }
+    try {
+      const f = await fileIo.open(target, fileIo.OpenMode.READ_ONLY);
+      try {
+        const st = await fileIo.stat(f.fd);
+        result.success(st.size > 0);
+      } finally {
+        await fileIo.close(f);
+      }
+    } catch (err) {
+      const be = err as BusinessError;
+      if (be && be.code === 13900002) {
+        result.success(false);
+      } else {
+        result.success(null);
+      }
+    }
+  }
+
+  private async copySavedFileToCache(call: MethodCall, result: MethodResult): Promise<void> {
+    const filePath = ((call.argument('filePath') as string) || '').trim();
+    const destPath = ((call.argument('destPath') as string) || '').trim();
+    if (filePath.length === 0 || destPath.length === 0) {
+      result.success(false);
+      return;
+    }
+    let srcTarget = filePath;
+    if (filePath.indexOf('/storage/Users/') === 0) {
+      srcTarget = `file://docs${filePath}`;
+    }
+    try {
+      await this.streamCopyFile(srcTarget, destPath);
+      result.success(true);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, `copySavedFileToCache failed: ${JSON.stringify(err)}`);
+      result.success(false);
+    }
+  }
+
+  private inferMimeType(filePath: string): string {
+    const lower = filePath.toLowerCase();
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.ppt') || lower.endsWith('.pptx')) return 'application/vnd.ms-powerpoint';
+    if (lower.endsWith('.doc') || lower.endsWith('.docx')) return 'application/msword';
+    if (lower.endsWith('.xls') || lower.endsWith('.xlsx')) return 'application/vnd.ms-excel';
+    if (lower.endsWith('.zip') || lower.endsWith('.rar') || lower.endsWith('.7z')) return 'application/zip';
+    if (lower.endsWith('.mp4') || lower.endsWith('.mkv') || lower.endsWith('.mov')) return 'video/mp4';
+    if (lower.endsWith('.mp3') || lower.endsWith('.wav') || lower.endsWith('.m4a')) return 'audio/*';
+    if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/*';
+    if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.csv')) return 'text/plain';
+    return '*/*';
+  }
+
+  /// 在应用内唤起原生 ArkUI Video / ArkWeb 播放器浮层观看智云课堂直播或回放
+  private openInAppVideoPlayer(call: MethodCall, result: MethodResult): void {
+    try {
+      const url = (call.argument('url') as string) || '';
+      const title = (call.argument('title') as string) || '智云课堂';
+      const livingroomUrl = (call.argument('livingroomUrl') as string) || '';
+      const token = (call.argument('token') as string) || '';
+      const ssoCookie = (call.argument('ssoCookie') as string) || '';
+      const zhiyunCookies = (call.argument('zhiyunCookies') as string) || '';
+      const streamsJsonArg = (call.argument('streamsJson') as string) || '[]';
+      const isLiveArg = (call.argument('isLive') as boolean) || false;
+      const preferWebArg = (call.argument('preferWeb') as boolean) || false;
+      const inlineMode = (call.argument('inlineMode') as boolean) || false;
+      const inlineLeft = (call.argument('inlineLeft') as number) || 0;
+      const inlineTop = (call.argument('inlineTop') as number) || 0;
+      const inlineWidth = (call.argument('inlineWidth') as number) || 0;
+      const inlineHeight = (call.argument('inlineHeight') as number) || 0;
+      const inlineRadius = (call.argument('inlineRadius') as number) || 18;
+      if (url.length === 0 && livingroomUrl.length === 0) {
+        result.success(false);
+        return;
+      }
+      const prevSeq = (AppStorage.get('inAppVideoSessionSeq') as number) || 0;
+      AppStorage.setOrCreate('inAppVideoTitle', title);
+      AppStorage.setOrCreate('inAppVideoLivingroomUrl', livingroomUrl);
+      AppStorage.setOrCreate('inAppVideoToken', token);
+      AppStorage.setOrCreate('inAppVideoSsoCookie', ssoCookie);
+      AppStorage.setOrCreate('inAppVideoZhiyunCookies', zhiyunCookies);
+      AppStorage.setOrCreate('inAppVideoStreamsJson', streamsJsonArg);
+      AppStorage.setOrCreate('inAppVideoIsLive', isLiveArg);
+      AppStorage.setOrCreate('inAppVideoPreferWeb', preferWebArg);
+      AppStorage.setOrCreate('inAppVideoInline', inlineMode);
+      AppStorage.setOrCreate('inAppVideoInlineLeft', inlineLeft);
+      AppStorage.setOrCreate('inAppVideoInlineTop', inlineTop);
+      AppStorage.setOrCreate('inAppVideoInlineWidth', inlineWidth);
+      AppStorage.setOrCreate('inAppVideoInlineHeight', inlineHeight);
+      AppStorage.setOrCreate('inAppVideoInlineRadius', inlineRadius);
+      AppStorage.setOrCreate('inAppVideoInlineSuspended', false);
+      AppStorage.setOrCreate('inAppVideoPipActive', false);
+      AppStorage.setOrCreate('inAppVideoUrl', url.length > 0 ? url : livingroomUrl);
+      AppStorage.setOrCreate('inAppVideoVisible', true);
+      AppStorage.setOrCreate('inAppVideoSessionSeq', prevSeq + 1);
+      result.success(true);
+    } catch (err) {
+      hilog.error(DOMAIN, TAG, `openInAppVideoPlayer failed: ${JSON.stringify(err)}`);
+      result.success(false);
+    }
+  }
+
+  private updateInAppVideoInlineBounds(call: MethodCall, result: MethodResult): void {
+    try {
+      const left = (call.argument('left') as number) || 0;
+      const top = (call.argument('top') as number) || 0;
+      const width = (call.argument('width') as number) || 0;
+      const height = (call.argument('height') as number) || 0;
+      const radius = (call.argument('radius') as number) || 18;
+      AppStorage.setOrCreate('inAppVideoInlineLeft', left);
+      AppStorage.setOrCreate('inAppVideoInlineTop', top);
+      AppStorage.setOrCreate('inAppVideoInlineWidth', width);
+      AppStorage.setOrCreate('inAppVideoInlineHeight', height);
+      AppStorage.setOrCreate('inAppVideoInlineRadius', radius);
+      result.success(true);
+    } catch (_) {
+      result.success(false);
+    }
+  }
+
+  private setInAppVideoInlineSuspended(call: MethodCall, result: MethodResult): void {
+    try {
+      const suspended = (call.argument('suspended') as boolean) || false;
+      AppStorage.setOrCreate('inAppVideoInlineSuspended', suspended);
+      result.success(true);
+    } catch (_) {
+      result.success(false);
+    }
+  }
+
+  private closeInAppVideoPlayer(call: MethodCall, result: MethodResult): void {
+    try {
+      const preserveIfPip = (call.argument('preserveIfPip') as boolean) || false;
+      const pipActive = (AppStorage.get('inAppVideoPipActive') as boolean) || false;
+      if (preserveIfPip && pipActive) {
+        // 画中画或应用内悬浮小窗播放时，返回上一级页面仅脱离内嵌卡片槽位，保持画中画持续播放
+        AppStorage.setOrCreate('inAppVideoInline', false);
+        AppStorage.setOrCreate('inAppVideoInlineSuspended', false);
+        result.success(true);
+        return;
+      }
+      AppStorage.setOrCreate('inAppVideoInline', false);
+      AppStorage.setOrCreate('inAppVideoInlineSuspended', false);
+      AppStorage.setOrCreate('inAppVideoPipActive', false);
+      AppStorage.setOrCreate('inAppVideoVisible', false);
+      result.success(true);
+    } catch (_) {
+      result.success(false);
+    }
+  }
+
   private handleMethodCall(call: MethodCall, result: MethodResult): void {
     hilog.info(DOMAIN, TAG, `Received method call: ${call.method}`);
     switch (call.method) {
@@ -370,17 +1128,71 @@ export default class EntryAbility extends FlutterAbility {
       case 'pickTextFile':
         this.pickTextFile(result);
         break;
+      case 'pickAnyFile':
+        this.pickAnyFile(result);
+        break;
+      case 'pickAnyFiles':
+        this.pickAnyFiles(call, result);
+        break;
+      case 'pickDirectory':
+        this.pickDirectory(result);
+        break;
+      case 'copyFileToDirectory':
+        this.copyFileToDirectory(call, result);
+        break;
+      case 'openFileWithSystem':
+        this.openFileWithSystem(call, result);
+        break;
+      case 'shareFiles':
+        this.shareFiles(call, result);
+        break;
+      case 'checkSavedFileExists':
+        this.checkSavedFileExists(call, result);
+        break;
+      case 'copySavedFileToCache':
+        this.copySavedFileToCache(call, result);
+        break;
+      case 'openInAppVideoPlayer':
+        this.openInAppVideoPlayer(call, result);
+        break;
+      case 'updateInAppVideoInlineBounds':
+        this.updateInAppVideoInlineBounds(call, result);
+        break;
+      case 'setInAppVideoInlineSuspended':
+        this.setInAppVideoInlineSuspended(call, result);
+        break;
+      case 'closeInAppVideoPlayer':
+        this.closeInAppVideoPlayer(call, result);
+        break;
+      case 'restoreInAppVideoFromPip':
+        try {
+          this.context.eventHub.emit('inAppVideoRestoreFromPip');
+          result.success(true);
+        } catch (_) {
+          result.success(false);
+        }
+        break;
       case 'exitApp':
         hilog.info(DOMAIN, TAG, 'exitApp requested from Dart');
         try {
-          this.context.terminateSelf().then(() => {
-            result.success(true);
-          }).catch((err: BusinessError) => {
-            hilog.error(DOMAIN, TAG, `terminateSelf failed: ${JSON.stringify(err)}`);
-            result.success(false);
-          });
+          const pipRunning = (AppStorage.get('inAppVideoPipActive') as boolean) || false;
+          if (pipRunning) {
+            this.context.moveAbilityToBackground().then(() => {
+              result.success(true);
+            }).catch((err: BusinessError) => {
+              hilog.warn(DOMAIN, TAG, `moveAbilityToBackground failed while PiP active: ${JSON.stringify(err)}`);
+              result.success(false);
+            });
+          } else {
+            this.context.terminateSelf().then(() => {
+              result.success(true);
+            }).catch((err: BusinessError) => {
+              hilog.error(DOMAIN, TAG, `terminateSelf failed: ${JSON.stringify(err)}`);
+              result.success(false);
+            });
+          }
         } catch (e) {
-          hilog.error(DOMAIN, TAG, `terminateSelf exception: ${JSON.stringify(e)}`);
+          hilog.error(DOMAIN, TAG, `exitApp exception: ${JSON.stringify(e)}`);
           result.success(false);
         }
         break;
@@ -952,7 +1764,13 @@ export default class EntryAbility extends FlutterAbility {
   private widgetPrefsName = 'helechron_widget_data';
   private widgetPrefs: preferences.Preferences | null = null;
 
-  private async getWidgetPrefs(): Promise<preferences.Preferences> {
+  private async getWidgetPrefs(forceReload: boolean = false): Promise<preferences.Preferences> {
+    if (forceReload) {
+      try {
+        preferences.removePreferencesFromCacheSync(getContext(this), this.widgetPrefsName);
+        this.widgetPrefs = null;
+      } catch (_) {}
+    }
     if (this.widgetPrefs === null) {
       this.widgetPrefs = await preferences.getPreferences(
         getContext(this),
@@ -981,11 +1799,54 @@ export default class EntryAbility extends FlutterAbility {
     }
   }
 
+  private resolveWidgetAccentHex(prefs: preferences.Preferences): string {
+    const raw = ((prefs.getSync('themePrimaryHex', '#007AFF') as string) || '#007AFF').trim().replace('#', '');
+    if (/^[0-9a-fA-F]{6}$/.test(raw)) {
+      return `#${raw.toUpperCase()}`;
+    }
+    if (/^[0-9a-fA-F]{8}$/.test(raw)) {
+      return `#${raw.substring(2).toUpperCase()}`;
+    }
+    return '#007AFF';
+  }
+
+  private async pushAllWidgetsThemeAndCourse(prefs: preferences.Preferences, scheduleBoundaries: boolean): Promise<void> {
+    const formIdsStr = (await prefs.get('course_form_ids', '')) as string;
+    if (formIdsStr.length > 0) {
+      const formIds = formIdsStr.split(',').filter(id => id.length > 0);
+      const data = buildCourseFormData(prefs, PRECISION_EXACT);
+      const bindingData = formBindingData.createFormBindingData(data);
+      for (const id of formIds) {
+        formProvider.updateForm(id, bindingData).catch((err: BusinessError) => {
+          hilog.warn(DOMAIN, TAG, `updateForm course failed for ${id}: ${err.message}`);
+        });
+        if (scheduleBoundaries) {
+          scheduleNextBoundary(id, prefs);
+        }
+      }
+    }
+
+    const simpleIdsStr = (await prefs.get('simple_course_form_ids', '')) as string;
+    if (simpleIdsStr.length > 0) {
+      const simpleIds = simpleIdsStr.split(',').filter(id => id.length > 0);
+      const simpleData = buildSimpleCourseFormData(prefs);
+      const simpleBinding = formBindingData.createFormBindingData(simpleData);
+      for (const id of simpleIds) {
+        formProvider.updateForm(id, simpleBinding).catch((err: BusinessError) => {
+          hilog.warn(DOMAIN, TAG, `updateForm simpleCourse failed for ${id}: ${err.message}`);
+        });
+        if (scheduleBoundaries) {
+          scheduleSimpleBoundary(id, prefs);
+        }
+      }
+    }
+  }
+
   private async updatePaymentCodeWidget(call: MethodCall, result: MethodResult): Promise<void> {
     try {
       const code = (call.argument('paymentCode') as string) || '';
       const name = (call.argument('displayName') as string) || '付款码';
-      const prefs = await this.getWidgetPrefs();
+      const prefs = await this.getWidgetPrefs(true);
       await prefs.put('paymentCode', code);
       await prefs.put('displayName', name);
       await prefs.put('hasCode', code.length > 0 ? '1' : '0');
@@ -998,6 +1859,7 @@ export default class EntryAbility extends FlutterAbility {
         const data: Record<string, string> = {
           'paymentCode': code,
           'displayName': name,
+          'accentColor': this.resolveWidgetAccentHex(prefs),
           'hasCode': code.length > 0 ? '1' : '0'
         };
         const bindingData = formBindingData.createFormBindingData(data);
@@ -1032,22 +1894,7 @@ export default class EntryAbility extends FlutterAbility {
         await prefs.flush();
       }
 
-      // 主动推送到当前所有课程小组件（状态/倒计时由 CourseStateHelper 计算）。
-      // 数据未变化时跳过落盘与刷新调度，避免高频推送造成无谓开销。
-      const formIdsStr = (await prefs.get('course_form_ids', '')) as string;
-      if (formIdsStr.length > 0) {
-        const formIds = formIdsStr.split(',').filter(id => id.length > 0);
-        const data = buildCourseFormData(prefs, PRECISION_EXACT);
-        const bindingData = formBindingData.createFormBindingData(data);
-        for (const id of formIds) {
-          formProvider.updateForm(id, bindingData).catch((err: BusinessError) => {
-            hilog.warn(DOMAIN, TAG, `updateForm course failed for ${id}: ${err.message}`);
-          });
-          if (changed) {
-            scheduleNextBoundary(id, prefs);
-          }
-        }
-      }
+      await this.pushAllWidgetsThemeAndCourse(prefs, changed);
       result.success(true);
     } catch (e) {
       hilog.error(DOMAIN, TAG, `updateCourseWidget failed: ${JSON.stringify(e)}`);
@@ -1055,18 +1902,38 @@ export default class EntryAbility extends FlutterAbility {
     }
   }
 
-  /// 保存校园卡鉴权凭据，供付款码小组件在原生侧直接取码。
+  /// 保存校园卡鉴权凭据，供付款码小组件与放大页在原生侧直接取码及过期自动重登。
   private async setPaymentCredentials(call: MethodCall, result: MethodResult): Promise<void> {
     try {
       const synjonesAuth = (call.argument('synjonesAuth') as string) || '';
       const eCardAccount = (call.argument('eCardAccount') as string) || '';
-      if (synjonesAuth.length === 0) {
-        result.success(false);
+      const username = (call.argument('username') as string) || '';
+      const password = (call.argument('password') as string) || '';
+      const clear = call.argument('clear') === true;
+      const prefs = await this.getWidgetPrefs(true);
+      if (clear) {
+        await prefs.put('synjonesAuth', '');
+        await prefs.put('eCardAccount', '');
+        await prefs.put('zjuUsername', '');
+        await prefs.put('zjuPassword', '');
+        await prefs.put('paymentCode', '');
+        await prefs.put('hasCode', '0');
+        await prefs.flush();
+        result.success(true);
         return;
       }
-      const prefs = await this.getWidgetPrefs();
-      await prefs.put('synjonesAuth', synjonesAuth);
-      await prefs.put('eCardAccount', eCardAccount);
+      if (synjonesAuth.length > 0) {
+        await prefs.put('synjonesAuth', synjonesAuth);
+      }
+      if (eCardAccount.length > 0) {
+        await prefs.put('eCardAccount', eCardAccount);
+      }
+      if (username.length > 0) {
+        await prefs.put('zjuUsername', username);
+      }
+      if (password.length > 0) {
+        await prefs.put('zjuPassword', password);
+      }
       await prefs.flush();
       hilog.info(DOMAIN, TAG, 'setPaymentCredentials: stored');
       result.success(true);
@@ -1082,11 +1949,37 @@ export default class EntryAbility extends FlutterAbility {
       const immersiveLight = call.argument('immersiveLight') === true;
       const levelArg = call.argument('materialLevel') as number;
       const materialLevel = typeof levelArg === 'number' ? levelArg : 10;
+      const primaryHexArg = call.argument('primaryColorHex') as string | undefined;
       const prefs = await this.getWidgetPrefs();
+      const prevPrimaryHex = (await prefs.get('themePrimaryHex', '')) as string;
       await prefs.put('bottomBarFloating', floating ? '1' : '0');
       await prefs.put('bottomBarImmersiveLight', immersiveLight ? '1' : '0');
       await prefs.put('bottomBarMaterialLevel', materialLevel);
+      let primaryChanged = false;
+      if (typeof primaryHexArg === 'string' && primaryHexArg.length > 0) {
+        primaryChanged = prevPrimaryHex !== primaryHexArg;
+        await prefs.put('themePrimaryHex', primaryHexArg);
+        AppStorage.setOrCreate('themePrimaryHex', primaryHexArg);
+      }
       await prefs.flush();
+      if (primaryChanged) {
+        await this.pushAllWidgetsThemeAndCourse(prefs, false);
+        const payIdsStr = (await prefs.get('payment_form_ids', '')) as string;
+        if (payIdsStr.length > 0) {
+          const payIds = payIdsStr.split(',').filter(id => id.length > 0);
+          const code = (await prefs.get('paymentCode', '')) as string;
+          const name = (await prefs.get('displayName', '付款码')) as string;
+          const payBinding = formBindingData.createFormBindingData({
+            'paymentCode': code,
+            'displayName': name,
+            'accentColor': this.resolveWidgetAccentHex(prefs),
+            'hasCode': code.length > 0 ? '1' : '0'
+          });
+          for (const pid of payIds) {
+            formProvider.updateForm(pid, payBinding).catch(() => {});
+          }
+        }
+      }
       AppStorage.setOrCreate('bottomBarFloating', floating);
       AppStorage.setOrCreate('bottomBarImmersiveLight', immersiveLight && floating);
       AppStorage.setOrCreate('bottomBarMaterialLevel', materialLevel);

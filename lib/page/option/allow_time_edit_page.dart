@@ -4,6 +4,10 @@ import 'package:flutter/cupertino.dart';
 import 'package:get/get.dart';
 
 import 'option_controller.dart';
+import 'package:celechron/design/components/ael_components.dart';
+import 'package:celechron/design/theme/ael_theme.dart';
+import 'package:celechron/design/tokens/ael_tokens.dart';
+import 'package:celechron/design/icons/ael_icons.dart';
 
 String timeToString(DateTime time) {
   return '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}';
@@ -19,14 +23,121 @@ class DateTimePair {
   });
 }
 
+Future<void> showDateTimePairEditSheet(
+  BuildContext context, {
+  required DateTimePair val,
+  required ValueChanged<DateTimePair> onChanged,
+}) async {
+  DateTimePair draft = DateTimePair(first: val.first, second: val.second);
+  await showAelBottomSheet<void>(
+    context: context,
+    title: '更改时段',
+    showCloseButton: true,
+    builder: (sheetCtx) {
+      return StatefulBuilder(
+        builder: (sheetCtx, setSheetState) {
+          final colors = AelTheme.colorsOf(sheetCtx);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AelListRow(
+                title: '开始时间',
+                icon: AelIcons.tabFlow,
+                trailing: Text(
+                  timeToString(draft.first),
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: colors.primary,
+                  ),
+                ),
+                onTap: () async {
+                  DateTime temp = draft.first;
+                  final picked = await showAelPickerSheet<DateTime>(
+                    context: sheetCtx,
+                    title: '选择开始时间',
+                    pickerBuilder: (_) => CupertinoDatePicker(
+                      initialDateTime: temp,
+                      use24hFormat: true,
+                      minuteInterval: 1,
+                      mode: CupertinoDatePickerMode.time,
+                      onDateTimeChanged: (t) => temp = t,
+                    ),
+                    onConfirm: () => temp,
+                  );
+                  if (picked != null) {
+                    setSheetState(() => draft.first = picked);
+                  }
+                },
+              ),
+              const SizedBox(height: AelSpacing.sm),
+              AelListRow(
+                title: '结束时间',
+                icon: AelIcons.tabFlow,
+                trailing: Text(
+                  timeToString(draft.second),
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: colors.primary,
+                  ),
+                ),
+                onTap: () async {
+                  DateTime temp = draft.second;
+                  final picked = await showAelPickerSheet<DateTime>(
+                    context: sheetCtx,
+                    title: '选择结束时间',
+                    pickerBuilder: (_) => CupertinoDatePicker(
+                      initialDateTime: temp,
+                      use24hFormat: true,
+                      minuteInterval: 1,
+                      mode: CupertinoDatePickerMode.time,
+                      onDateTimeChanged: (t) => temp = t,
+                    ),
+                    onConfirm: () => temp,
+                  );
+                  if (picked != null) {
+                    setSheetState(() => draft.second = picked);
+                  }
+                },
+              ),
+              const SizedBox(height: AelSpacing.lg),
+              Row(
+                children: [
+                  Expanded(
+                    child: AelButton(
+                      label: '取消',
+                      variant: AelButtonVariant.tonal,
+                      expanded: true,
+                      onPressed: () => Navigator.of(sheetCtx).pop(),
+                    ),
+                  ),
+                  const SizedBox(width: AelSpacing.md),
+                  Expanded(
+                    child: AelButton(
+                      label: '确定',
+                      expanded: true,
+                      onPressed: () {
+                        Navigator.of(sheetCtx).pop();
+                        onChanged(draft);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      );
+    },
+  );
+}
+
 class DateTimePairEditDialog extends StatefulWidget {
   final DateTimePair val;
   final Function(DateTimePair pair)? onChanged;
-  const DateTimePairEditDialog({
-    super.key,
-    required this.val,
-    this.onChanged,
-  });
+  const DateTimePairEditDialog({super.key, required this.val, this.onChanged});
   @override
   State<DateTimePairEditDialog> createState() => _DateTimePairEditDialogState();
 }
@@ -47,125 +158,7 @@ class _DateTimePairEditDialogState extends State<DateTimePairEditDialog> {
 
   @override
   Widget build(BuildContext context) {
-    return CupertinoAlertDialog(
-      title: const Text(
-        '更改时段',
-      ),
-      content: StatefulBuilder(
-        builder: (BuildContext context, StateSetter setState) {
-          return SizedBox(
-            width: double.maxFinite,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.start,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '开始：${timeToString(val.first)}',
-                      style: CupertinoTheme.of(context)
-                          .textTheme
-                          .textStyle
-                          .copyWith(
-                            fontSize: 16,
-                          ),
-                    ),
-                    CupertinoButton(
-                      onPressed: () async {
-                        await showCupertinoModalPopup(
-                            context: context,
-                            builder: (BuildContext context) {
-                              return CupertinoPageScaffold(
-                                child: SizedBox(
-                                  height: MediaQuery.of(context)
-                                          .copyWith()
-                                          .size
-                                          .height /
-                                      3,
-                                  child: CupertinoDatePicker(
-                                    initialDateTime: val.first,
-                                    use24hFormat: true,
-                                    minuteInterval: 1,
-                                    mode: CupertinoDatePickerMode.time,
-                                    onDateTimeChanged: (DateTime newTime) {
-                                      setState(() {
-                                        val.first = newTime;
-                                      });
-                                    },
-                                  ),
-                                ),
-                              );
-                            });
-                      },
-                      child: const Text('更改'),
-                    ),
-                  ],
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '结束：${timeToString(val.second)}',
-                      style: CupertinoTheme.of(context)
-                          .textTheme
-                          .textStyle
-                          .copyWith(
-                            fontSize: 16,
-                          ),
-                    ),
-                    CupertinoButton(
-                      onPressed: () async {
-                        await showCupertinoModalPopup(
-                            context: context,
-                            builder: (BuildContext context) {
-                              return CupertinoPageScaffold(
-                                child: SizedBox(
-                                  height: MediaQuery.of(context)
-                                          .copyWith()
-                                          .size
-                                          .height /
-                                      3,
-                                  child: CupertinoDatePicker(
-                                    initialDateTime: val.second,
-                                    use24hFormat: true,
-                                    minuteInterval: 1,
-                                    mode: CupertinoDatePickerMode.time,
-                                    onDateTimeChanged: (DateTime newTime) {
-                                      setState(() {
-                                        val.second = newTime;
-                                      });
-                                    },
-                                  ),
-                                ),
-                              );
-                            });
-                      },
-                      child: const Text('更改'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          );
-        },
-      ),
-      actions: [
-        CupertinoDialogAction(
-          child: const Text('取消'),
-          onPressed: () async {
-            Navigator.of(context).pop();
-          },
-        ),
-        CupertinoDialogAction(
-          child: const Text('确定'),
-          onPressed: () async {
-            Navigator.of(context).pop();
-            saveChange();
-          },
-        ),
-      ],
-    );
+    return const SizedBox.shrink();
   }
 }
 
@@ -184,10 +177,12 @@ class _AllowTimeEditPageState extends State<AllowTimeEditPage> {
   void getAllowTime() {
     now.clear();
     for (var x in _optionController.allowTime.keys) {
-      now.add(DateTimePair(
-        first: x.copyWith(),
-        second: _optionController.allowTime[x]!.copyWith(),
-      ));
+      now.add(
+        DateTimePair(
+          first: x.copyWith(),
+          second: _optionController.allowTime[x]!.copyWith(),
+        ),
+      );
     }
     now.sort((DateTimePair a, DateTimePair b) {
       if (a.first.compareTo(b.first) != 0) {
@@ -203,23 +198,10 @@ class _AllowTimeEditPageState extends State<AllowTimeEditPage> {
       var x = now[i];
 
       if (!x.first.isBefore(x.second)) {
-        await showCupertinoDialog(
+        await showAelAlertDialog(
           context: context,
-          builder: (BuildContext context) {
-            return CupertinoAlertDialog(
-              title: const Text(
-                '开始时间必须早于结束时间',
-              ),
-              actions: [
-                CupertinoDialogAction(
-                  child: const Text('确定'),
-                  onPressed: () async {
-                    Navigator.of(context).pop();
-                  },
-                )
-              ],
-            );
-          },
+          title: '时间设置无效',
+          message: '开始时间必须早于结束时间',
         );
         getAllowTime();
         return;
@@ -230,23 +212,10 @@ class _AllowTimeEditPageState extends State<AllowTimeEditPage> {
         var y = now[j];
         if ((!x.first.isBefore(y.first) && !x.first.isAfter(y.second)) ||
             (!x.second.isBefore(y.first) && !x.second.isAfter(y.second))) {
-          await showCupertinoDialog(
+          await showAelAlertDialog(
             context: context,
-            builder: (BuildContext context) {
-              return CupertinoAlertDialog(
-                title: const Text(
-                  '时间段之间不能有重合或直接相邻',
-                ),
-                actions: [
-                  CupertinoDialogAction(
-                    child: const Text('确定'),
-                    onPressed: () async {
-                      Navigator.of(context).pop();
-                    },
-                  )
-                ],
-              );
-            },
+            title: '时间设置冲突',
+            message: '时间段之间不能有重合或直接相邻',
           );
           getAllowTime();
           return;
@@ -265,6 +234,7 @@ class _AllowTimeEditPageState extends State<AllowTimeEditPage> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
     if (__got == 0) {
       getAllowTime();
       __got = 1;
@@ -273,97 +243,128 @@ class _AllowTimeEditPageState extends State<AllowTimeEditPage> {
     now.removeWhere((element) => element.isDeleted);
 
     return CupertinoPageScaffold(
-      backgroundColor: CupertinoColors.systemGroupedBackground,
+      backgroundColor: colors.pageBg,
       child: SafeArea(
         bottom: false,
         child: CustomScrollView(
           slivers: [
             const CelechronSliverTextHeader(subtitle: '编辑可用工作时段'),
-            SliverList(
-              delegate: SliverChildListDelegate([
-                CupertinoListSection.insetGrouped(
-                  header: Container(
-                    padding: const EdgeInsets.only(left: 16),
-                    child: Text(
-                      '可用工作时段列表',
-                      style: TextStyle(
-                          color: CupertinoDynamicColor.resolve(
-                              CupertinoColors.secondaryLabel, context),
-                          fontSize: 14),
-                    ),
-                  ),
-                  children: [
-                    ...List.generate(
-                      now.length,
-                      (index) => CupertinoFormRow(
-                        prefix: Text(
-                            '${timeToString(now[index].first)} - ${timeToString(now[index].second)}'),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AelSpacing.pageHorizontal,
+                vertical: AelSpacing.sm,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: AelConstrainedWidth(
+                  maxWidth: AelBreakpointSpec.maxDetailWidth,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      AelSectionCard(
+                        title: '可用工作时段列表',
+                        icon: AelIcons.tabFlow,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AelSpacing.lg,
+                          vertical: AelSpacing.md,
+                        ),
+                        child: Column(
                           children: [
-                            CupertinoButton(
-                              padding: EdgeInsets.zero,
-                              onPressed: () {
-                                showCupertinoDialog(
-                                  context: context,
-                                  builder: (context) => DateTimePairEditDialog(
-                                    val: now[index],
-                                    onChanged: (DateTimePair updated) {
-                                      setState(() {
-                                        now[index] = DateTimePair(
-                                          first: updated.first,
-                                          second: updated.second,
-                                          isDeleted: updated.isDeleted,
+                            for (
+                              var index = 0;
+                              index < now.length;
+                              index++
+                            ) ...[
+                              if (index > 0)
+                                Container(height: 0.5, color: colors.divider),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 10,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '${timeToString(now[index].first)} - ${timeToString(now[index].second)}',
+                                        style: TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w500,
+                                          color: colors.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                    AelCircleIconButton(
+                                      icon: AelIcons.edit,
+                                      size: 32,
+                                      iconSize: 15,
+                                      backgroundColor: colors.primaryContainer,
+                                      iconColor: colors.onPrimaryContainer,
+                                      elevated: false,
+                                      tooltip: '编辑时段',
+                                      onPressed: () {
+                                        showDateTimePairEditSheet(
+                                          context,
+                                          val: now[index],
+                                          onChanged: (DateTimePair updated) {
+                                            setState(() {
+                                              now[index] = DateTimePair(
+                                                first: updated.first,
+                                                second: updated.second,
+                                                isDeleted: updated.isDeleted,
+                                              );
+                                              saveAllowTime();
+                                            });
+                                          },
                                         );
-                                        saveAllowTime();
-                                      });
-                                    },
-                                  ),
-                                );
-                              },
-                              child: const Icon(
-                                CupertinoIcons.pencil,
-                                color: CupertinoColors.activeBlue,
+                                      },
+                                    ),
+                                    const SizedBox(width: 8),
+                                    AelCircleIconButton(
+                                      icon: AelIcons.delete,
+                                      size: 32,
+                                      iconSize: 15,
+                                      backgroundColor: colors.errorContainer,
+                                      iconColor: colors.onErrorContainer,
+                                      elevated: false,
+                                      tooltip: '删除时段',
+                                      onPressed: () {
+                                        if (now.length > 1) {
+                                          setState(() {
+                                            now.removeAt(index);
+                                            saveAllowTime();
+                                          });
+                                        }
+                                      },
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            CupertinoButton(
-                              padding: EdgeInsets.zero,
-                              onPressed: () {
-                                if (now.length > 1) {
-                                  setState(() {
-                                    now.removeAt(index);
-                                    saveAllowTime();
-                                  });
-                                }
-                              },
-                              child: const Icon(
-                                CupertinoIcons.delete,
-                                color: CupertinoColors.destructiveRed,
-                              ),
-                            ),
+                            ],
                           ],
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: AelSpacing.md),
+                      AelButton(
+                        expanded: true,
+                        variant: AelButtonVariant.tonal,
+                        icon: AelIcons.add,
+                        label: '添加一个时段',
+                        onPressed: () {
+                          now.add(
+                            DateTimePair(
+                              first: DateTime(0, 0, 0, 8, 0),
+                              second: DateTime(0, 0, 0, 12, 0),
+                              isDeleted: false,
+                            ),
+                          );
+                          setState(() {});
+                        },
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 8),
-                CupertinoButton(
-                  onPressed: () {
-                    now.add(DateTimePair(
-                      first: DateTime(0, 0, 0, 8, 0),
-                      second: DateTime(0, 0, 0, 12, 0),
-                      isDeleted: false,
-                    ));
-                    setState(() {});
-                  },
-                  child: const Text('添加一个时段'),
-                ),
-              ]),
+              ),
             ),
-            const SliverToBoxAdapter(
-              child: NativeBottomBarSpacer(),
-            ),
+            const SliverToBoxAdapter(child: NativeBottomBarSpacer()),
           ],
         ),
       ),

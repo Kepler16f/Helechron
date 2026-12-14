@@ -1,6 +1,9 @@
-import 'dart:ui';
-
 import 'package:flutter/cupertino.dart';
+
+import 'package:celechron/design/components/ael_large_title_bar.dart';
+import 'package:celechron/design/components/ael_responsive.dart';
+import 'package:celechron/design/icons/ael_icons.dart';
+import 'package:celechron/design/theme/ael_theme.dart';
 
 class CelechronSliverTextHeader extends StatelessWidget {
   final String subtitle;
@@ -53,90 +56,105 @@ class CelechronHeader extends SliverPersistentHeaderDelegate {
 
   @override
   Widget build(
-      BuildContext context, double shrinkOffset, bool overlapsContent) {
-    return ClipRect(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(
-            sigmaX: shrinkOffset > 12 ? 10 : shrinkOffset / 1.2,
-            sigmaY: shrinkOffset > 12 ? 10 : shrinkOffset / 1.2),
-        child: Container(
-          padding: EdgeInsets.only(top: padding),
-          color: shrinkOffset > 12
-              ? CupertinoDynamicColor.resolve(
-                      CupertinoColors.systemBackground, context)
-                  .withValues(alpha: 0.5)
-              : CupertinoDynamicColor.resolve(
-                      CupertinoColors.systemBackground, context)
-                  .withValues(alpha: shrinkOffset / 24),
-          child: Column(
-            children: [
-              Stack(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    final colors = AelTheme.colorsOf(context);
+    final scrolled = shrinkOffset > 4 || overlapsContent;
+    final bgAlpha = scrolled ? 0.96 : 0.0;
+    final dividerAlpha = scrolled ? (colors.isDark ? 0.28 : 0.35) : 0.0;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.pageBg.withValues(alpha: bgAlpha),
+        border: dividerAlpha > 0
+            ? Border(
+                bottom: BorderSide(
+                  color: colors.divider.withValues(alpha: dividerAlpha),
+                  width: 0.5,
+                ),
+              )
+            : null,
+      ),
+      child: Padding(
+        padding: EdgeInsets.only(top: padding),
+        child: Column(
+          children: [
+            SizedBox(
+              height: 52,
+              child: Stack(
+                alignment: Alignment.center,
                 children: [
-                  // Back button if not first page
                   if (!firstPage)
-                    Container(
-                      alignment: Alignment.centerLeft,
-                      child: CupertinoButton(
-                        padding: const EdgeInsets.only(left: 2),
+                    Positioned(
+                      left: 12,
+                      child: AelCircleIconButton(
+                        icon: AelIcons.back,
+                        size: 36,
+                        iconSize: 18,
+                        tooltip: '返回',
                         onPressed: () {
-                          Navigator.of(context).pop();
+                          final onBack = AelEmbeddedBackScope.maybeOf(context);
+                          if (onBack != null) {
+                            onBack();
+                          } else {
+                            Navigator.of(context).pop();
+                          }
                         },
-                        child: Icon(
-                          CupertinoIcons.back,
-                          color: CupertinoDynamicColor.resolve(
-                              CupertinoColors.label, context),
+                      ),
+                    ),
+                  Positioned.fill(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: right != null ? 104 : (firstPage ? 16 : 56),
+                      ),
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                subtitle,
+                                maxLines: 1,
+                                softWrap: false,
+                                style: TextStyle(
+                                  color: colors.textPrimary,
+                                  fontSize: fontSize - (bottom == null ? 0 : 2),
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.3,
+                                ),
+                              ),
+                            ),
+                            if (bottom != null) bottom!,
+                          ],
                         ),
                       ),
                     ),
-                  // Title at the center
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Container(
-                        alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Hero(
-                          tag: subtitle,
-                          child: Column(
-                            children: [
-                              Text(
-                                subtitle,
-                                style: CupertinoTheme.of(context)
-                                    .textTheme
-                                    .navTitleTextStyle
-                                    .copyWith(
-                                      fontSize:
-                                          fontSize - (bottom == null ? 0 : 2),
-                                    ),
-                              ),
-                              if (bottom != null) bottom!,
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
                   ),
-                  // Right button
-                  if (right != null)
-                    Container(alignment: Alignment.centerRight, child: right),
+                  if (right != null) Positioned(right: 0, child: right!),
                 ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
   }
 
   @override
-  double get minExtent => 48 + padding + (bottom == null ? 0 : 48);
+  double get minExtent => 52 + padding + (bottom == null ? 0 : 48);
 
   @override
-  double get maxExtent => 48 + padding + (bottom == null ? 0 : 48);
+  double get maxExtent => 52 + padding + (bottom == null ? 0 : 48);
 
   @override
-  bool shouldRebuild(covariant SliverPersistentHeaderDelegate oldDelegate) {
-    return true;
+  bool shouldRebuild(covariant CelechronHeader oldDelegate) {
+    return subtitle != oldDelegate.subtitle ||
+        fontSize != oldDelegate.fontSize ||
+        firstPage != oldDelegate.firstPage ||
+        padding != oldDelegate.padding ||
+        right != oldDelegate.right ||
+        bottom != oldDelegate.bottom;
   }
 }

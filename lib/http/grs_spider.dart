@@ -573,7 +573,7 @@ class GrsSpider implements Spider {
       }
       return value.item1?.toString();
     }).catchError((Object error, StackTrace stackTrace) =>
-            _describeRefreshFailure(error, stackTrace, source: 'zdbkExam')));
+            _describeRefreshFailure(error, stackTrace, source: '本科生课考试')));
 
     // 查成绩
     fetches.add(_fetchWithRetry(() => _zdbk.getTranscript(_httpClient))
@@ -595,7 +595,7 @@ class GrsSpider implements Spider {
       }
       return value.item1?.toString();
     }).catchError((Object error, StackTrace stackTrace) =>
-            _describeRefreshFailure(error, stackTrace, source: 'zdbkGrade')));
+            _describeRefreshFailure(error, stackTrace, source: '本科生课成绩')));
 
     // 研究生课考试
     fetches.add(Future.wait(examFetches)
@@ -638,7 +638,7 @@ class GrsSpider implements Spider {
       }
       return value.item1?.toString();
     }).catchError((Object error, StackTrace stackTrace) =>
-            _describeRefreshFailure(error, stackTrace, source: 'grsGrade')));
+            _describeRefreshFailure(error, stackTrace, source: '研究生课成绩')));
 
     // 学在浙大
     fetches.add(_fetchWithRetry(() => _courses.getTodo(_httpClient))
@@ -653,7 +653,7 @@ class GrsSpider implements Spider {
       }
       return value.item1?.toString();
     }).catchError((Object error, StackTrace stackTrace) =>
-            _describeRefreshFailure(error, stackTrace, source: 'coursesTodo')));
+            _describeRefreshFailure(error, stackTrace, source: '作业')));
 
     // 异步刷新：每完成一个顶层任务就向上层回调一次当前进度。
     // 配置(0)、课表(1)、本科生课考试(2)、本科生课成绩(3)、研究生课考试(4)、

@@ -8,8 +8,8 @@ class Fuse {
   late DateTime lastUpdateTime;
 
   final bool isBeta = false;
-  final version = [0, 1, 6];
-  final build = 87;
+  final version = [0, 2, 1];
+  final build = 137;
   List<int>? remoteVersion;
   int? remoteBuild;
   bool hasNewVersion = false;
@@ -17,7 +17,8 @@ class Fuse {
   final HttpClient _httpClient = HttpClient();
   final DatabaseHelper _db = Get.find<DatabaseHelper>(tag: 'db');
 
-  String get displayVersion => '0.1.6';
+  // 应用内展示文本（关于页/诊断日志/版权页均取此值）。
+  String get displayVersion => '0.2.1';
 
   Fuse() {
     lastUpdateTime = DateTime(2001, 1, 1);
@@ -25,30 +26,37 @@ class Fuse {
 
   Future<String?> checkUpdate() async {
     try {
-      if (lastUpdateTime
-          .isAfter(DateTime.now().subtract(const Duration(days: 1)))) {
+      if (lastUpdateTime.isAfter(
+        DateTime.now().subtract(const Duration(days: 1)),
+      )) {
         return null;
       }
 
-      var checkUpdateUrl =
-          "https://api.celechron.top/checkUpdate?platform=ohos";
+      // 仅检查本移植项目的发布版本，不能把上游版本当作 Helechron 更新。
+      const checkUpdateUrl =
+          'https://api.github.com/repos/Kepler16f/Helechron/releases/latest';
 
       var request = await _httpClient
           .getUrl(Uri.parse(checkUpdateUrl))
           .timeout(const Duration(seconds: 8));
+      request.headers.set(HttpHeaders.userAgentHeader, 'Helechron');
+      request.headers.set(
+        HttpHeaders.acceptHeader,
+        'application/vnd.github+json',
+      );
       var response = await request.close().timeout(const Duration(seconds: 8));
       var html = await response.transform(utf8.decoder).join();
+      if (response.statusCode != HttpStatus.ok) return null;
+      final release = jsonDecode(html) as Map<String, dynamic>;
+      final tag = release['tag_name']?.toString() ?? '';
+      final match = RegExp(
+        r'^v?(\d+)\.(\d+)\.(\d+)(?:\+(\d+))?$',
+      ).firstMatch(tag);
+      if (match == null || release['draft'] == true) return null;
+      remoteVersion = [for (var i = 1; i <= 3; i++) int.parse(match.group(i)!)];
+      remoteBuild = int.tryParse(match.group(4) ?? '') ?? 0;
 
-      var match = RegExp('[0-9.]+').allMatches(html);
-      remoteVersion = match
-          .elementAt(0)
-          .group(0)!
-          .split('.')
-          .map((e) => int.parse(e))
-          .toList();
-      remoteBuild = int.parse(match.elementAt(1).group(0)!);
-
-      hasNewVersion = _compareVersion(html.contains('beta'));
+      hasNewVersion = _compareVersion(release['prerelease'] == true);
       lastUpdateTime = DateTime.now();
       await _db.setFuse(this);
 
@@ -88,8 +96,8 @@ class Fuse {
   }
 
   Map<String, dynamic> toJson() => {
-        'lastUpdateTime': lastUpdateTime.toIso8601String(),
-      };
+    'lastUpdateTime': lastUpdateTime.toIso8601String(),
+  };
 
   Fuse.fromJson(Map<String, dynamic> json) {
     lastUpdateTime = DateTime.parse(json['lastUpdateTime']);

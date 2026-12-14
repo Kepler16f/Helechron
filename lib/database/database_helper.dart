@@ -7,6 +7,8 @@ import 'package:celechron/worker/fuse.dart';
 import 'package:celechron/model/scholar.dart';
 import 'package:celechron/model/period.dart';
 import 'package:celechron/model/option.dart';
+import 'package:celechron/design/theme/ael_theme_config.dart';
+import 'package:celechron/design/tokens/ael_tokens.dart';
 import 'adapters/duration_adapter.dart';
 import 'adapters/scholar_adapter.dart';
 import 'adapters/deadline_adapter.dart';
@@ -58,9 +60,17 @@ class DatabaseHelper {
   final String kHideHomeGpa = 'hideHomeGpa';
   final String kAsyncRefresh = 'asyncRefresh';
   final String kCalendarReminderMode = 'calendarReminderMode';
+  final String kCalendarSyncEnabled = 'calendarSyncEnabled';
   final String kBottomBarFloating = 'bottomBarFloating';
   final String kBottomBarImmersiveLight = 'bottomBarImmersiveLight';
   final String kBottomBarMaterialLevel = 'bottomBarMaterialLevel';
+  final String kPushOnExamReminder = 'pushOnExamReminder';
+  final String kEcardLowBalanceThreshold = 'ecardLowBalanceThreshold';
+  final String kDownloadPath = 'downloadPath';
+  final String kThemeColorSource = 'themeColorSource';
+  final String kThemeSeedColorValue = 'themeSeedColorValue';
+  final String kThemePaletteStyle = 'themePaletteStyle';
+  final String kThemeContrastLevel = 'themeContrastLevel';
 
   Option getOption() {
     return Option(
@@ -75,9 +85,17 @@ class DatabaseHelper {
       hideHomeGpa: getHideHomeGpa().obs,
       asyncRefresh: getAsyncRefresh().obs,
       calendarReminderMode: getCalendarReminderMode().obs,
+      calendarSyncEnabled: getCalendarSyncEnabled().obs,
       bottomBarFloating: getBottomBarFloating().obs,
       bottomBarImmersiveLight: getBottomBarImmersiveLight().obs,
       bottomBarMaterialLevel: getBottomBarMaterialLevel().obs,
+      pushOnExamReminder: getPushOnExamReminder().obs,
+      ecardLowBalanceThreshold: getEcardLowBalanceThreshold().obs,
+      downloadPath: getDownloadPath().obs,
+      themeColorSource: getThemeColorSource().obs,
+      themeSeedColorValue: getThemeSeedColorValue().obs,
+      themePaletteStyle: getThemePaletteStyle().obs,
+      themeContrastLevel: getThemeContrastLevel().obs,
     );
   }
 
@@ -187,13 +205,28 @@ class DatabaseHelper {
   CalendarReminderMode getCalendarReminderMode() {
     if (optionsBox.get(kCalendarReminderMode) == null) {
       optionsBox.put(
-          kCalendarReminderMode, CalendarReminderMode.notification.index);
+        kCalendarReminderMode,
+        CalendarReminderMode.notification.index,
+      );
     }
     return CalendarReminderMode.values[optionsBox.get(kCalendarReminderMode)];
   }
 
   Future<void> setCalendarReminderMode(CalendarReminderMode mode) async {
     await optionsBox.put(kCalendarReminderMode, mode.index);
+  }
+
+  bool? getStoredCalendarSyncEnabled() {
+    final raw = optionsBox.get(kCalendarSyncEnabled);
+    return raw is bool ? raw : null;
+  }
+
+  bool getCalendarSyncEnabled() {
+    return optionsBox.get(kCalendarSyncEnabled) == true;
+  }
+
+  Future<void> setCalendarSyncEnabled(bool enabled) async {
+    await optionsBox.put(kCalendarSyncEnabled, enabled);
   }
 
   bool getBottomBarFloating() {
@@ -229,6 +262,89 @@ class DatabaseHelper {
     await optionsBox.put(kBottomBarMaterialLevel, level);
   }
 
+  ThemeColorSource getThemeColorSource() {
+    final raw = optionsBox.get(kThemeColorSource);
+    if (raw is int && raw >= 0 && raw < ThemeColorSource.values.length) {
+      return ThemeColorSource.values[raw];
+    }
+    return ThemeColorSource.defaultBlue;
+  }
+
+  Future<void> setThemeColorSource(ThemeColorSource source) async {
+    await optionsBox.put(kThemeColorSource, source.index);
+  }
+
+  int getThemeSeedColorValue() {
+    final raw = optionsBox.get(kThemeSeedColorValue);
+    if (raw is int) return raw;
+    return AelPalettePresets.defaultBlueValue;
+  }
+
+  Future<void> setThemeSeedColorValue(int value) async {
+    await optionsBox.put(kThemeSeedColorValue, value);
+  }
+
+  ThemePaletteStyle getThemePaletteStyle() {
+    final raw = optionsBox.get(kThemePaletteStyle);
+    if (raw is int && raw >= 0 && raw < ThemePaletteStyle.values.length) {
+      return ThemePaletteStyle.values[raw];
+    }
+    return ThemePaletteStyle.tonalSpot;
+  }
+
+  Future<void> setThemePaletteStyle(ThemePaletteStyle style) async {
+    await optionsBox.put(kThemePaletteStyle, style.index);
+  }
+
+  ThemeContrastLevel getThemeContrastLevel() {
+    final raw = optionsBox.get(kThemeContrastLevel);
+    if (raw is int && raw >= 0 && raw < ThemeContrastLevel.values.length) {
+      return ThemeContrastLevel.values[raw];
+    }
+    return ThemeContrastLevel.standard;
+  }
+
+  Future<void> setThemeContrastLevel(ThemeContrastLevel level) async {
+    await optionsBox.put(kThemeContrastLevel, level.index);
+  }
+
+  bool getPushOnExamReminder() {
+    if (optionsBox.get(kPushOnExamReminder) == null) {
+      optionsBox.put(kPushOnExamReminder, true);
+    }
+    return optionsBox.get(kPushOnExamReminder);
+  }
+
+  Future<void> setPushOnExamReminder(bool pushOnExamReminder) async {
+    await optionsBox.put(kPushOnExamReminder, pushOnExamReminder);
+  }
+
+  double getEcardLowBalanceThreshold() {
+    if (optionsBox.get(kEcardLowBalanceThreshold) == null) {
+      optionsBox.put(kEcardLowBalanceThreshold, 15.0);
+    }
+    final raw = optionsBox.get(kEcardLowBalanceThreshold);
+    if (raw is num) {
+      return raw.toDouble();
+    }
+    return 15.0;
+  }
+
+  Future<void> setEcardLowBalanceThreshold(double threshold) async {
+    await optionsBox.put(kEcardLowBalanceThreshold, threshold);
+  }
+
+  String getDownloadPath() {
+    if (optionsBox.get(kDownloadPath) == null) {
+      optionsBox.put(kDownloadPath, '');
+    }
+    return optionsBox.get(kDownloadPath)?.toString() ?? '';
+  }
+
+  Future<void> setDownloadPath(String path) async {
+    await optionsBox.put(kDownloadPath, path);
+  }
+
   List<CourseIdMap> getCourseIdMappingList() {
     if (optionsBox.get(kCourseIdMappingList) == null) {
       optionsBox.put(kCourseIdMappingList, <CourseIdMap>[]);
@@ -237,7 +353,8 @@ class DatabaseHelper {
   }
 
   Future<void> setCourseIdMappingList(
-      List<CourseIdMap> courseIdMappingList) async {
+    List<CourseIdMap> courseIdMappingList,
+  ) async {
     await optionsBox.put(kCourseIdMappingList, courseIdMappingList);
   }
 
@@ -298,7 +415,7 @@ class DatabaseHelper {
       }),
       secureStorage.read(key: kPassword).then((value) {
         if (value != null) scholar.password = value;
-      })
+      }),
     ]);
     scholar.db = this;
     return scholar;
@@ -308,7 +425,7 @@ class DatabaseHelper {
     await Future.wait([
       scholarBox.put('user', scholar),
       secureStorage.write(key: kUsername, value: scholar.username),
-      secureStorage.write(key: kPassword, value: scholar.password)
+      secureStorage.write(key: kPassword, value: scholar.password),
     ]);
   }
 
@@ -316,7 +433,7 @@ class DatabaseHelper {
     await Future.wait([
       scholarBox.delete('user'),
       secureStorage.delete(key: kUsername),
-      secureStorage.delete(key: kPassword)
+      secureStorage.delete(key: kPassword),
     ]);
   }
 
@@ -370,8 +487,11 @@ class DatabaseHelper {
     if (data == null) {
       return {};
     }
-    return Map<String, double>.from(data.map(
-        (key, value) => MapEntry(key.toString(), (value as num).toDouble())));
+    return Map<String, double>.from(
+      data.map(
+        (key, value) => MapEntry(key.toString(), (value as num).toDouble()),
+      ),
+    );
   }
 
   /// 保存加权绩点的加权比例数据

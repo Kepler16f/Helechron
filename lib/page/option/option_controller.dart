@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:get/get.dart';
 import 'package:flutter/cupertino.dart';
 
+import 'package:celechron/design/theme/ael_theme_config.dart';
 import 'package:celechron/model/scholar.dart';
 import 'package:celechron/model/option.dart';
 import 'package:celechron/database/database_helper.dart';
@@ -13,7 +14,7 @@ import 'package:celechron/model/calendar_to_system.dart';
 import 'package:celechron/model/calendar_to_ical.dart';
 import 'package:celechron/services/backup_service.dart';
 import 'package:celechron/services/ohos_native_service.dart';
-import 'package:celechron/services/scholar_widget_sync.dart';
+import 'package:celechron/services/update_service.dart';
 import 'package:celechron/services/zhiyun_service.dart';
 import 'package:celechron/utils/platform_features.dart';
 
@@ -32,7 +33,11 @@ class OptionController extends GetxController {
   @override
   void onInit() {
     super.onInit();
-    _calendarManager = CalendarToSystemManager(scholar);
+    _calendarManager = CalendarToSystemManager(
+      scholar,
+      db: _db,
+      persistedEnabled: _option.calendarSyncEnabled,
+    );
     _calendarManager.reminderMode = _option.calendarReminderMode.value;
 
     ever(courseIdMappingList, (value) {
@@ -46,8 +51,16 @@ class OptionController extends GetxController {
 
     _calendarManager.checkInitialCalendarSyncStatus();
 
+    // 同步低余额阈值至桌面小组件/大码页存储
+    OhosNativeService.instance.setWidgetData(
+      'ecardLowBalanceThreshold',
+      _option.ecardLowBalanceThreshold.value.toString(),
+    );
+
     if (PlatformFeatures.hasBackgroundRefresh) {
-      if (_option.pushOnGradeChange.value || _option.pushOnDdlReminder.value) {
+      if (_option.pushOnGradeChange.value ||
+          _option.pushOnDdlReminder.value ||
+          _option.pushOnExamReminder.value) {
         _startPeriodicRefresh();
       }
     }
@@ -74,7 +87,8 @@ class OptionController extends GetxController {
   }
 
   void _updateBackgroundWorker() {
-    final enabled = pushOnGradeChange || pushOnDdlReminder;
+    final enabled =
+        pushOnGradeChange || pushOnDdlReminder || pushOnExamReminder;
     if (enabled) {
       _startPeriodicRefresh();
       OhosNativeService.instance.requestNotificationPermission();
@@ -130,11 +144,66 @@ class OptionController extends GetxController {
     _updateBackgroundWorker();
   }
 
+  bool get pushOnExamReminder => _option.pushOnExamReminder.value;
+
+  set pushOnExamReminder(bool value) {
+    _option.pushOnExamReminder.value = value;
+    _db.setPushOnExamReminder(value);
+    _db.secureStorage.write(key: 'pushOnExamReminder', value: value.toString());
+    _updateBackgroundWorker();
+  }
+
+  double get ecardLowBalanceThreshold => _option.ecardLowBalanceThreshold.value;
+
+  set ecardLowBalanceThreshold(double value) {
+    _option.ecardLowBalanceThreshold.value = value;
+    _db.setEcardLowBalanceThreshold(value);
+    OhosNativeService.instance.setWidgetData(
+      'ecardLowBalanceThreshold',
+      value.toString(),
+    );
+  }
+
+  String get downloadPath => _option.downloadPath.value;
+
+  set downloadPath(String value) {
+    _option.downloadPath.value = value;
+    _db.setDownloadPath(value);
+  }
+
   BrightnessMode get brightnessMode => _option.brightnessMode.value;
 
   set brightnessMode(BrightnessMode value) {
     _option.brightnessMode.value = value;
     _db.setBrightnessMode(value);
+  }
+
+  ThemeColorSource get themeColorSource => _option.themeColorSource.value;
+
+  set themeColorSource(ThemeColorSource value) {
+    _option.themeColorSource.value = value;
+    _db.setThemeColorSource(value);
+  }
+
+  int get themeSeedColorValue => _option.themeSeedColorValue.value;
+
+  set themeSeedColorValue(int value) {
+    _option.themeSeedColorValue.value = value;
+    _db.setThemeSeedColorValue(value);
+  }
+
+  ThemePaletteStyle get themePaletteStyle => _option.themePaletteStyle.value;
+
+  set themePaletteStyle(ThemePaletteStyle value) {
+    _option.themePaletteStyle.value = value;
+    _db.setThemePaletteStyle(value);
+  }
+
+  ThemeContrastLevel get themeContrastLevel => _option.themeContrastLevel.value;
+
+  set themeContrastLevel(ThemeContrastLevel value) {
+    _option.themeContrastLevel.value = value;
+    _db.setThemeContrastLevel(value);
   }
 
   bool get bottomBarFloating => _option.bottomBarFloating.value;
@@ -145,11 +214,13 @@ class OptionController extends GetxController {
     if (!value) {
       bottomBarImmersiveLight = false;
     }
-    OhosNativeService.instance.setBottomBarStyle(
-      floating: bottomBarFloating,
-      immersiveLight: bottomBarImmersiveLight,
-      materialLevel: bottomBarMaterialLevel,
-    );
+    if (PlatformFeatures.isOhos) {
+      OhosNativeService.instance.setBottomBarStyle(
+        floating: bottomBarFloating,
+        immersiveLight: bottomBarImmersiveLight,
+        materialLevel: bottomBarMaterialLevel,
+      );
+    }
   }
 
   bool get bottomBarImmersiveLight => _option.bottomBarImmersiveLight.value;
@@ -157,11 +228,13 @@ class OptionController extends GetxController {
   set bottomBarImmersiveLight(bool value) {
     _option.bottomBarImmersiveLight.value = value;
     _db.setBottomBarImmersiveLight(value);
-    OhosNativeService.instance.setBottomBarStyle(
-      floating: bottomBarFloating,
-      immersiveLight: bottomBarImmersiveLight,
-      materialLevel: bottomBarMaterialLevel,
-    );
+    if (PlatformFeatures.isOhos) {
+      OhosNativeService.instance.setBottomBarStyle(
+        floating: bottomBarFloating,
+        immersiveLight: bottomBarImmersiveLight,
+        materialLevel: bottomBarMaterialLevel,
+      );
+    }
   }
 
   int get bottomBarMaterialLevel => _option.bottomBarMaterialLevel.value;
@@ -169,11 +242,13 @@ class OptionController extends GetxController {
   set bottomBarMaterialLevel(int value) {
     _option.bottomBarMaterialLevel.value = value;
     _db.setBottomBarMaterialLevel(value);
-    OhosNativeService.instance.setBottomBarStyle(
-      floating: bottomBarFloating,
-      immersiveLight: bottomBarImmersiveLight,
-      materialLevel: bottomBarMaterialLevel,
-    );
+    if (PlatformFeatures.isOhos) {
+      OhosNativeService.instance.setBottomBarStyle(
+        floating: bottomBarFloating,
+        immersiveLight: bottomBarImmersiveLight,
+        materialLevel: bottomBarMaterialLevel,
+      );
+    }
   }
 
   RxList<CourseIdMap> get courseIdMappingList => _option.courseIdMappingList;
@@ -194,6 +269,20 @@ class OptionController extends GetxController {
 
   String get celechronVersion => _fuse.value.displayVersion;
 
+  final autoCheckUpdate = UpdateService.instance.autoCheckUpdate.obs;
+
+  void toggleAutoCheckUpdate(bool val) {
+    autoCheckUpdate.value = val;
+    UpdateService.instance.autoCheckUpdate = val;
+  }
+
+  Future<void> manualCheckUpdate(BuildContext context) async {
+    await UpdateService.instance.performCheckUpdateFlow(
+      context,
+      showLoading: true,
+    );
+  }
+
   bool get hasNewVersion => _fuse.value.hasNewVersion;
 
   Future<void> logout() async {
@@ -201,6 +290,7 @@ class OptionController extends GetxController {
     await ZhiyunService.clearCache();
     scholar.refresh();
     pushOnGradeChange = false;
+    await clearGradeSnapshotBaseline();
     ECardWidgetMessenger.logout();
   }
 
