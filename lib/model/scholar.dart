@@ -45,7 +45,10 @@ class Scholar {
   String? password;
   Spider? _spider;
 
-  bool get isGrs => !username!.startsWith('3');
+  bool get hasCredentials =>
+      (username?.trim().isNotEmpty ?? false) && (password?.isNotEmpty ?? false);
+
+  bool get isGrs => !(username ?? '').startsWith('3');
 
   // 按学期整理好的学业信息，包括该学期的所有科目、考试、课表、均绩等
   List<Semester> semesters = <Semester>[];
@@ -143,7 +146,7 @@ class Scholar {
   }
 
   Future<List<String?>> _loginInternal() async {
-    if (username == null || password == null) {
+    if (!hasCredentials) {
       return ["未登录"];
     }
     if (username == '3200000000') {
@@ -158,7 +161,7 @@ class Scholar {
     var loginErrorMessage = await _spider!.login();
     if (loginErrorMessage.every((e) => e == null)) {
       isLogan = true;
-      _db?.setScholar(this);
+      await _db?.setScholar(this);
     }
     return loginErrorMessage;
   }

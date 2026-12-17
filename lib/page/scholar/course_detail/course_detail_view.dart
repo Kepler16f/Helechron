@@ -25,6 +25,7 @@ import 'package:celechron/model/session.dart';
 import 'package:celechron/model/scholar.dart';
 import 'package:celechron/model/task.dart';
 import 'package:celechron/model/todo.dart';
+import 'package:celechron/page/option/login_page.dart';
 import 'package:celechron/page/scholar/todo/todo_card.dart';
 import 'package:celechron/page/task/homework_submission_page.dart';
 import 'package:celechron/services/zhiyun_service.dart';
@@ -1132,6 +1133,39 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
         !now.isAfter(p.endTime.add(const Duration(minutes: 30)));
   }
 
+  bool _isMissingScholarCredentials() {
+    if (!Get.isRegistered<Rx<Scholar>>(tag: 'scholar')) return false;
+    final scholar = Get.find<Rx<Scholar>>(tag: 'scholar').value;
+    if (!scholar.isLogan || scholar.hasCredentials) return false;
+    final cachedToken = ZhiyunService.getCachedZhiyunToken();
+    return cachedToken == null || cachedToken.isEmpty;
+  }
+
+  Future<void> _promptReauthenticate(BuildContext context) async {
+    await showAelBottomSheet<void>(
+      context: context,
+      title: '重新验证统一身份认证',
+      subtitle: '补全学号与密码后将自动恢复智云课堂直播与回放匹配',
+      showCloseButton: true,
+      builder: (_) => LoginForm(
+        onLoginSuccess: () {
+          if (mounted) {
+            setState(() {
+              _load();
+            });
+          }
+        },
+      ),
+    );
+    if (!mounted) return;
+    if (Get.isRegistered<Rx<Scholar>>(tag: 'scholar') &&
+        Get.find<Rx<Scholar>>(tag: 'scholar').value.hasCredentials) {
+      setState(() {
+        _load();
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.course;
@@ -1153,6 +1187,28 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
             (!info.isLive &&
                 !info.hasReplay &&
                 !(inLiveWindow && info.courseId != null))) {
+          if (_isMissingScholarCredentials()) {
+            return _buildCard(
+              context: context,
+              icon: AelIcons.warning,
+              iconColor: colors.warningContainer,
+              iconForeground: colors.onWarningContainer,
+              title: '智云课堂需重新验证',
+              tag: '凭据缺失',
+              onTagTap: () => _promptReauthenticate(context),
+              subtitle: '检测到本地统一身份认证凭据缺失，重新登录后即可自动恢复智云直播与回放卡片',
+              buttons: [
+                Expanded(
+                  child: AelButton(
+                    label: '重新登录统一身份认证',
+                    icon: AelIcons.shield,
+                    expanded: true,
+                    onPressed: () => _promptReauthenticate(context),
+                  ),
+                ),
+              ],
+            );
+          }
           return const SizedBox.shrink();
         }
 

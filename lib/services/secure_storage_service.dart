@@ -21,6 +21,8 @@ class FlutterSecureStorage {
   static final Map<String, String> _mockStore = <String, String>{};
   static bool _useMock = false;
   static HiveAesCipher? _cachedDesktopCipher;
+  static Future<HiveAesCipher>? _cipherFuture;
+  static Future<Box<String>>? _openingBoxFuture;
 
   const FlutterSecureStorage();
 
@@ -32,7 +34,31 @@ class FlutterSecureStorage {
       ..addAll(values);
   }
 
-  static Future<HiveAesCipher> _getOrCreateDesktopCipher() async {
+  /// 测试辅助方法：切换回真实 Hive 存储层以验证并发读写与加密恢复逻辑。
+  @visibleForTesting
+  static void disableMockForTesting({HiveAesCipher? desktopCipher}) {
+    _useMock = false;
+    _openingBoxFuture = null;
+    _cipherFuture = null;
+    _cachedDesktopCipher = desktopCipher;
+  }
+
+  static Future<HiveAesCipher> _getOrCreateDesktopCipher() {
+    if (_cachedDesktopCipher != null) {
+      return Future<HiveAesCipher>.value(_cachedDesktopCipher!);
+    }
+    final pending = _cipherFuture;
+    if (pending != null) return pending;
+    final future = _createDesktopCipherInternal();
+    _cipherFuture = future;
+    return future.whenComplete(() {
+      if (identical(_cipherFuture, future)) {
+        _cipherFuture = null;
+      }
+    });
+  }
+
+  static Future<HiveAesCipher> _createDesktopCipherInternal() async {
     if (_cachedDesktopCipher != null) return _cachedDesktopCipher!;
     final supportDir = await getApplicationSupportDirectory();
     final keyFile = File(
@@ -67,25 +93,89 @@ class FlutterSecureStorage {
     return List<int>.generate(length, (_) => rng.nextInt(256));
   }
 
-  static Future<Box<String>> _getBox() async {
+  static Future<Box<String>> _getBox() {
+    if (PlatformFeatures.isDesktop && Hive.isBoxOpen(_encryptedBoxName)) {
+      return Future<Box<String>>.value(Hive.box<String>(_encryptedBoxName));
+    }
+    if (!PlatformFeatures.isDesktop && Hive.isBoxOpen(_boxName)) {
+      return Future<Box<String>>.value(Hive.box<String>(_boxName));
+    }
+    final pending = _openingBoxFuture;
+    if (pending != null) return pending;
+    final future = _openBoxInternal();
+    _openingBoxFuture = future;
+    return future.whenComplete(() {
+      if (identical(_openingBoxFuture, future)) {
+        _openingBoxFuture = null;
+      }
+    });
+  }
+
+  static Future<Box<String>> _openBoxInternal() async {
     if (PlatformFeatures.isDesktop) {
       if (Hive.isBoxOpen(_encryptedBoxName)) {
         return Hive.box<String>(_encryptedBoxName);
       }
+      HiveAesCipher? cipher;
       try {
-        final cipher = await _getOrCreateDesktopCipher();
-        return await Hive.openBox<String>(
+        cipher = await _getOrCreateDesktopCipher();
+        final encBox = await Hive.openBox<String>(
           _encryptedBoxName,
           encryptionCipher: cipher,
         );
+        await _migrateLegacyPlainBoxIfNeeded(encBox);
+        return encBox;
       } catch (e) {
-        debugPrint('Desktop encrypted secure box fallback: $e');
+        debugPrint('Desktop encrypted secure box open failed, repairing: $e');
+        if (cipher != null) {
+          try {
+            await Hive.deleteBoxFromDisk(_encryptedBoxName);
+            final repairedBox = await Hive.openBox<String>(
+              _encryptedBoxName,
+              encryptionCipher: cipher,
+            );
+            await _migrateLegacyPlainBoxIfNeeded(repairedBox);
+            return repairedBox;
+          } catch (repairErr) {
+            debugPrint(
+              'Desktop encrypted secure box repair fallback: $repairErr',
+            );
+          }
+        }
       }
     }
     if (Hive.isBoxOpen(_boxName)) {
       return Hive.box<String>(_boxName);
     }
     return await Hive.openBox<String>(_boxName);
+  }
+
+  static Future<void> _migrateLegacyPlainBoxIfNeeded(
+    Box<String> targetEncryptedBox,
+  ) async {
+    if (targetEncryptedBox.isNotEmpty) return;
+    try {
+      if (!await Hive.boxExists(_boxName)) return;
+      final legacyBox = Hive.isBoxOpen(_boxName)
+          ? Hive.box<String>(_boxName)
+          : await Hive.openBox<String>(_boxName);
+      if (legacyBox.isNotEmpty) {
+        final entries = <String, String>{};
+        for (final entry in legacyBox.toMap().entries) {
+          final k = entry.key.toString();
+          final v = entry.value.toString();
+          if (k.isNotEmpty && v.isNotEmpty) {
+            entries[k] = v;
+          }
+        }
+        if (entries.isNotEmpty) {
+          await targetEncryptedBox.putAll(entries);
+          await targetEncryptedBox.flush();
+        }
+      }
+      await legacyBox.close();
+      await Hive.deleteBoxFromDisk(_boxName);
+    } catch (_) {}
   }
 
   Future<void> write({required String key, required String? value}) async {
@@ -103,6 +193,7 @@ class FlutterSecureStorage {
     } else {
       await box.put(key, value);
     }
+    await box.flush();
   }
 
   Future<String?> read({required String key}) async {
@@ -130,6 +221,7 @@ class FlutterSecureStorage {
     }
     final box = await _getBox();
     await box.delete(key);
+    await box.flush();
   }
 
   Future<void> deleteAll() async {
@@ -139,6 +231,7 @@ class FlutterSecureStorage {
     }
     final box = await _getBox();
     await box.clear();
+    await box.flush();
   }
 
   Future<bool> containsKey({required String key}) async {

@@ -319,7 +319,12 @@ class _OptionPageState extends State<OptionPage> {
   Widget _buildScholarSection(BuildContext context, {bool isWide = false}) {
     return Obx(() {
       final colors = AelTheme.colorsOf(context);
-      final isLoggedIn = _optionController.scholar.value.isLogan;
+      final scholar = _optionController.scholar.value;
+      final isLoggedIn = scholar.isLogan;
+      final missingCredentials = isLoggedIn && !scholar.hasCredentials;
+      final displayUsername = (scholar.username?.trim().isNotEmpty ?? false)
+          ? scholar.username!.trim()
+          : '凭据缺失';
       final hasPush =
           (_optionController.pushOnGradeChange ||
               _optionController.pushOnDdlReminder ||
@@ -330,15 +335,21 @@ class _OptionPageState extends State<OptionPage> {
         title: '教务',
         icon: AelIcons.award,
         trailing: AelChip(
-          label: isLoggedIn ? '已登录' : '未登录',
-          tone: isLoggedIn ? AelChipTone.success : AelChipTone.neutral,
+          label: !isLoggedIn
+              ? '未登录'
+              : (missingCredentials ? '需重新登录' : '已登录'),
+          tone: !isLoggedIn
+              ? AelChipTone.neutral
+              : (missingCredentials
+                    ? AelChipTone.warning
+                    : AelChipTone.success),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (isLoggedIn) ...[
               AelListRow(
-                title: '已登录: ${_optionController.scholar.value.username}',
+                title: '已登录: $displayUsername',
                 icon: AelIcons.shield,
                 iconBgColor: colors.primaryContainer,
                 iconColor: colors.onPrimaryContainer,
@@ -352,6 +363,25 @@ class _OptionPageState extends State<OptionPage> {
                 ),
                 onTap: () => _confirmLogout(context),
               ),
+              if (missingCredentials) ...[
+                const SizedBox(height: 6),
+                AelListRow(
+                  title: '重新验证统一身份认证',
+                  subtitle: '本地加密凭据缺失，重新登录后即可恢复智云课堂与教务同步（保留本地数据）',
+                  icon: AelIcons.warning,
+                  iconBgColor: colors.warningContainer,
+                  iconColor: colors.onWarningContainer,
+                  onTap: () {
+                    showAelBottomSheet<void>(
+                      context: context,
+                      title: '重新验证统一身份认证',
+                      subtitle: '补全学号与密码以恢复智云课堂与教务同步',
+                      showCloseButton: true,
+                      builder: (_) => const LoginForm(),
+                    );
+                  },
+                ),
+              ],
               const SizedBox(height: 6),
               DecoratedBox(
                 decoration: ShapeDecoration(

@@ -409,32 +409,28 @@ class DatabaseHelper {
 
   Future<Scholar> getScholar() async {
     var scholar = scholarBox.get('user', defaultValue: Scholar());
-    await Future.wait([
-      secureStorage.read(key: kUsername).then((value) {
-        if (value != null) scholar.username = value;
-      }),
-      secureStorage.read(key: kPassword).then((value) {
-        if (value != null) scholar.password = value;
-      }),
-    ]);
+    final savedUsername = await secureStorage.read(key: kUsername);
+    final savedPassword = await secureStorage.read(key: kPassword);
+    if (savedUsername != null && savedUsername.isNotEmpty) {
+      scholar.username = savedUsername;
+    }
+    if (savedPassword != null && savedPassword.isNotEmpty) {
+      scholar.password = savedPassword;
+    }
     scholar.db = this;
     return scholar;
   }
 
   Future<void> setScholar(Scholar scholar) async {
-    await Future.wait([
-      scholarBox.put('user', scholar),
-      secureStorage.write(key: kUsername, value: scholar.username),
-      secureStorage.write(key: kPassword, value: scholar.password),
-    ]);
+    await scholarBox.put('user', scholar);
+    await secureStorage.write(key: kUsername, value: scholar.username);
+    await secureStorage.write(key: kPassword, value: scholar.password);
   }
 
   Future<void> removeScholar() async {
-    await Future.wait([
-      scholarBox.delete('user'),
-      secureStorage.delete(key: kUsername),
-      secureStorage.delete(key: kPassword),
-    ]);
+    await scholarBox.delete('user');
+    await secureStorage.delete(key: kUsername);
+    await secureStorage.delete(key: kPassword);
   }
 
   // Original Web Page

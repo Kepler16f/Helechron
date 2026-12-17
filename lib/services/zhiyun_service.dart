@@ -14,6 +14,7 @@ import 'package:celechron/http/zjuServices/network_defense.dart';
 import 'package:celechron/model/course.dart';
 import 'package:celechron/model/period.dart';
 import 'package:celechron/model/scholar.dart';
+import 'package:celechron/services/diagnostic_log_service.dart';
 
 /// 浙大智云课堂（Zhiyun Classroom）单节录播回放或课程房间详情
 class ZhiyunReplayInfo {
@@ -99,7 +100,7 @@ class ZhiyunService {
   /// 实时直播课节元数据缓存 ("courseId_subId" -> 最新课节字典)
   static final Map<String, Map<String, dynamic>> _liveSubItemCache = {};
 
-  static const int _kCacheSchemaVersion = 3;
+  static const int _kCacheSchemaVersion = 4;
 
   /// 智云认证 Token 与用户信息内存缓存
   static String? _cachedZhiyunToken;
@@ -124,16 +125,167 @@ class ZhiyunService {
     return client;
   }
 
-  /// 获取有效的智云 Token（优先内存，其次 Hive）
+  static void _logZhiyun(
+    String operation,
+    String message, {
+    CelechronLogLevel level = CelechronLogLevel.info,
+  }) {
+    try {
+      DiagnosticLogService.instance.record(
+        level: level,
+        module: 'zhiyun',
+        operation: operation,
+        message: message,
+      );
+    } catch (_) {}
+  }
+
+  /// 判断 Yii2 `_token` Cookie 是否为空占位串（如 `...a:2:{i:0;s:6:"_token";i:1;s:0:"";}`）
+  @visibleForTesting
+  static bool isEmptyYiiTokenCookie(String? rawValue) {
+    if (rawValue == null) return true;
+    final trimmed = rawValue.trim();
+    if (trimmed.isEmpty || trimmed == 'deleted' || trimmed == 'null') {
+      return true;
+    }
+    String decoded;
+    try {
+      decoded = Uri.decodeComponent(trimmed);
+    } catch (_) {
+      decoded = trimmed;
+    }
+    if (decoded.contains('s:0:""')) return true;
+    final match = RegExp(
+      r'\{i:\d+;s:\d+:"_token";i:\d+;s:(\d+):"([^"]*)";\}',
+    ).firstMatch(decoded);
+    if (match != null) {
+      final len = int.tryParse(match.group(1) ?? '0') ?? 0;
+      final inner = match.group(2)?.trim() ?? '';
+      return len <= 0 || inner.isEmpty;
+    }
+    return false;
+  }
+
+  /// 清洗并校验智云 Token：自动解包非空 Yii2 `_token` 序列化结构，彻底拒绝 `s:0:""` 空签名壳
+  @visibleForTesting
+  static String? sanitizeZhiyunToken(String? candidate) {
+    if (candidate == null) return null;
+    final trimmed = candidate.trim();
+    if (trimmed.isEmpty) return null;
+    final lower = trimmed.toLowerCase();
+    if (lower == 'null' ||
+        lower == 'undefined' ||
+        lower == 'deleted' ||
+        lower == 'false') {
+      return null;
+    }
+    String decoded;
+    try {
+      decoded = Uri.decodeComponent(trimmed).trim();
+    } catch (_) {
+      decoded = trimmed;
+    }
+    final yiiMatch = RegExp(
+      r'\{i:\d+;s:\d+:"_token";i:\d+;s:(\d+):"([^"]*)";\}',
+    ).firstMatch(decoded);
+    if (yiiMatch != null) {
+      final len = int.tryParse(yiiMatch.group(1) ?? '0') ?? 0;
+      final inner = yiiMatch.group(2)?.trim() ?? '';
+      if (len <= 0 || inner.isEmpty) return null;
+      return inner;
+    }
+    if (decoded.contains('"_token"') ||
+        decoded.contains(':2:{i:') ||
+        trimmed.contains('%3A2%3A%7B')) {
+      return null;
+    }
+    return decoded.isNotEmpty ? decoded : null;
+  }
+
+  /// 从单条智云响应 Cookie 提取有效 Token（空 Yii2 `_token` 返回 null，绝不误取签名外壳）
+  @visibleForTesting
+  static String? extractZhiyunTokenFromCookieValue(
+    String cookieName,
+    String rawValue,
+  ) {
+    final name = cookieName.trim();
+    if (name != '_token' && name != 'token' && name != 'JWTUser') {
+      return null;
+    }
+    if (isEmptyYiiTokenCookie(rawValue)) {
+      return null;
+    }
+    return sanitizeZhiyunToken(rawValue);
+  }
+
+  /// 解析当前可用的统一身份认证学号与密码（优先内存 Rx<Scholar>，其次持久化 DatabaseHelper）
+  static Future<({String username, String password})?> _resolveZjuCredentials({
+    String? username,
+    String? password,
+  }) async {
+    var u = username?.trim();
+    var p = password;
+    if (u != null && u.isNotEmpty && p != null && p.isNotEmpty) {
+      return (username: u, password: p);
+    }
+    try {
+      if (Get.isRegistered<Rx<Scholar>>(tag: 'scholar')) {
+        final memScholar = Get.find<Rx<Scholar>>(tag: 'scholar').value;
+        if ((u == null || u.isEmpty) &&
+            (memScholar.username?.trim().isNotEmpty ?? false)) {
+          u = memScholar.username!.trim();
+        }
+        if ((p == null || p.isEmpty) &&
+            (memScholar.password?.isNotEmpty ?? false)) {
+          p = memScholar.password;
+        }
+        if (u != null && u.isNotEmpty && p != null && p.isNotEmpty) {
+          return (username: u, password: p);
+        }
+      }
+    } catch (_) {}
+    try {
+      if (Get.isRegistered<DatabaseHelper>(tag: 'db')) {
+        final db = Get.find<DatabaseHelper>(tag: 'db');
+        final scholar = await db.getScholar();
+        u = (u != null && u.isNotEmpty) ? u : scholar.username?.trim();
+        p = (p != null && p.isNotEmpty) ? p : scholar.password;
+        if (u != null && u.isNotEmpty && p != null && p.isNotEmpty) {
+          if (Get.isRegistered<Rx<Scholar>>(tag: 'scholar')) {
+            final rxScholar = Get.find<Rx<Scholar>>(tag: 'scholar');
+            rxScholar.value.username ??= u;
+            rxScholar.value.password ??= p;
+          }
+          return (username: u, password: p);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// 获取有效的智云 Token（优先内存，其次 Hive，自动拦截历史残留的空 Yii2 `_token` 外壳）
   static String? getCachedZhiyunToken() {
+    _ensureCacheSchemaUpgraded();
     if (_cachedZhiyunToken != null && _cachedZhiyunToken!.isNotEmpty) {
-      return _cachedZhiyunToken;
+      final cleanMem = sanitizeZhiyunToken(_cachedZhiyunToken);
+      if (cleanMem != null) {
+        _cachedZhiyunToken = cleanMem;
+        return cleanMem;
+      }
+      _cachedZhiyunToken = null;
     }
     final box = _getHiveBox();
     final saved = box?.get('zhiyun_token')?.toString();
     if (saved != null && saved.isNotEmpty) {
-      _cachedZhiyunToken = saved;
-      return saved;
+      final cleanSaved = sanitizeZhiyunToken(saved);
+      if (cleanSaved != null) {
+        _cachedZhiyunToken = cleanSaved;
+        if (cleanSaved != saved) {
+          box?.put('zhiyun_token', cleanSaved);
+        }
+        return cleanSaved;
+      }
+      box?.delete('zhiyun_token');
     }
     return null;
   }
@@ -222,6 +374,9 @@ class ZhiyunService {
           final k = seg.substring(0, eq).trim();
           final v = seg.substring(eq + 1).trim();
           if (k.isNotEmpty && v.isNotEmpty) {
+            if (k == '_token' && isEmptyYiiTokenCookie(v)) {
+              continue;
+            }
             map[k] = v;
           }
         }
@@ -489,6 +644,7 @@ class ZhiyunService {
 
   /// 确保智云 Token 有效（若缺失或过期则自动通过 ZJUAM 重新握手刷新）
   static Future<String?> ensureValidToken({bool forceRefresh = false}) async {
+    _ensureCacheSchemaUpgraded();
     var token = forceRefresh ? null : getCachedZhiyunToken();
     final client = createHttpClient();
     try {
@@ -497,21 +653,17 @@ class ZhiyunService {
         if (valid) {
           return token;
         }
+        token = null;
       }
 
       // Token 无效或过期，使用学号密码重新执行 CAS 认证握手
-      String? u;
-      String? p;
-      try {
-        if (Get.isRegistered<DatabaseHelper>(tag: 'db')) {
-          final db = Get.find<DatabaseHelper>(tag: 'db');
-          final scholar = await db.getScholar();
-          u = scholar.username;
-          p = scholar.password;
-        }
-      } catch (_) {}
-      if (u != null && u.isNotEmpty && p != null && p.isNotEmpty) {
-        final ssoCookie = await ZjuAm.getSsoCookie(client, u, p);
+      final creds = await _resolveZjuCredentials();
+      if (creds != null) {
+        final ssoCookie = await ZjuAm.getSsoCookie(
+          client,
+          creds.username,
+          creds.password,
+        );
         if (ssoCookie != null) {
           final cleanVal = ssoCookie.value.trim();
           if (cleanVal.isNotEmpty) {
@@ -522,10 +674,27 @@ class ZhiyunService {
           if (refreshed != null && refreshed.isNotEmpty) {
             return refreshed;
           }
+        } else {
+          _logZhiyun(
+            'auth',
+            'ZJUAM 统一身份认证未获取到 SSO Cookie',
+            level: CelechronLogLevel.warning,
+          );
         }
+      } else {
+        _logZhiyun(
+          'auth',
+          '跳过智云自动认证：未读取到有效学号或密码凭据',
+          level: CelechronLogLevel.warning,
+        );
       }
       return token;
-    } catch (_) {
+    } catch (e) {
+      _logZhiyun(
+        'auth',
+        '刷新智云 Token 异常: $e',
+        level: CelechronLogLevel.warning,
+      );
       return token;
     } finally {
       client.close(force: true);
@@ -556,22 +725,17 @@ class ZhiyunService {
   }
 
   static Future<String?> _doFetchSsoCookieValue() async {
-    String? u;
-    String? p;
-    try {
-      if (Get.isRegistered<DatabaseHelper>(tag: 'db')) {
-        final db = Get.find<DatabaseHelper>(tag: 'db');
-        final scholar = await db.getScholar();
-        u = scholar.username;
-        p = scholar.password;
-      }
-    } catch (_) {}
-    if (u == null || u.isEmpty || p == null || p.isEmpty) {
+    final creds = await _resolveZjuCredentials();
+    if (creds == null) {
       return null;
     }
     final client = createHttpClient();
     try {
-      final ssoCookie = await ZjuAm.getSsoCookie(client, u, p);
+      final ssoCookie = await ZjuAm.getSsoCookie(
+        client,
+        creds.username,
+        creds.password,
+      );
       final val = ssoCookie?.value.trim();
       if (val != null && val.isNotEmpty) {
         _cachedSsoCookieValue = val;
@@ -606,6 +770,40 @@ class ZhiyunService {
     Map raw, {
     String? knownCourseId,
   }) {
+    const lessonTypeSet = <String>{
+      'course_live',
+      'ilive',
+      'olive',
+      'large_class',
+      'video',
+      'courseware',
+      'work',
+      'exam',
+      'discuss',
+      'feedback',
+      'questionnaire',
+      '_coursedetailplay',
+    };
+    final rawType = raw['type']?.toString().trim().toLowerCase() ?? '';
+    final rawIdBeforeMutate = raw['id']?.toString();
+    // 必须在把 course_begin 复制到 item['start_at'] 之前基于原始 raw 判断是否为课节记录：
+    // get-course-detail 的课节条目均带有 lecturer_name 且不含 course_id，只有纯课程级记录才禁止将 id 兜底为 sub_id。
+    final hasLessonSignals =
+        raw['sub_title'] != null ||
+        raw['sub_status'] != null ||
+        raw['class_begin'] != null ||
+        raw['start_at'] != null ||
+        raw['save_playback'] != null ||
+        raw['playback'] != null ||
+        raw['sub_content'] != null ||
+        lessonTypeSet.contains(rawType) ||
+        (knownCourseId != null &&
+            knownCourseId.isNotEmpty &&
+            rawIdBeforeMutate != null &&
+            rawIdBeforeMutate.isNotEmpty &&
+            rawIdBeforeMutate != knownCourseId &&
+            raw['sub_list'] == null);
+
     final item = Map<String, dynamic>.from(raw);
     final finalSubSetting = item['final_sub_setting'];
     if (finalSubSetting is Map) {
@@ -654,13 +852,14 @@ class ZhiyunService {
     final rawCid = (item['course_id'] ?? knownCourseId)?.toString();
     final rawId = item['id']?.toString();
     final looksLikeCourseLevelRecord =
-        item['course_id'] == null &&
-        (item['course_title'] != null ||
-            item['realname'] != null ||
-            item['lecturer_name'] != null ||
-            item['term_name'] != null ||
-            item['semester_name'] != null ||
-            item['sub_list'] != null);
+        !hasLessonSignals &&
+        raw['course_id'] == null &&
+        (raw['course_title'] != null ||
+            raw['realname'] != null ||
+            raw['lecturer_name'] != null ||
+            raw['term_name'] != null ||
+            raw['semester_name'] != null ||
+            raw['sub_list'] != null);
     // 仅当条目并非以 id 表示 course_id 的课程级记录时，才允许用 id 兜底 sub_id
     final fallbackId =
         (rawId != null &&
@@ -783,12 +982,28 @@ class ZhiyunService {
     return m2?.group(1);
   }
 
-  /// 提取课程序号（1, 2, 3, 4 或 Ⅰ, Ⅱ, Ⅲ, Ⅳ），若无则返回 null
+  /// 提取课程序号（1, 2, 3, 4 或 Ⅰ, Ⅱ, Ⅲ, Ⅳ 及末尾 ASCII 罗马数字 I/II/III/IV），若无则返回 null
   static String? extractCourseSequence(String name) {
     if (name.contains(RegExp(r'[Ⅰⅰ]'))) return '1';
     if (name.contains(RegExp(r'[Ⅱⅱ]'))) return '2';
     if (name.contains(RegExp(r'[Ⅲⅲ]'))) return '3';
     if (name.contains(RegExp(r'[Ⅳⅳ]'))) return '4';
+    final asciiRoman = RegExp(
+      r'[\u4e00-\u9fa5\(（\[【\)）\]】\s](IV|III|II|I)[\)）\]】\s]*$',
+      caseSensitive: false,
+    ).firstMatch(name.trim());
+    if (asciiRoman != null) {
+      switch (asciiRoman.group(1)!.toUpperCase()) {
+        case 'I':
+          return '1';
+        case 'II':
+          return '2';
+        case 'III':
+          return '3';
+        case 'IV':
+          return '4';
+      }
+    }
     final m = RegExp(r'[\(（\s]([1-4一二三四])[\)）\s]?$').firstMatch(name);
     if (m != null) {
       final s = m.group(1)!;
@@ -800,16 +1015,130 @@ class ZhiyunService {
     return null;
   }
 
-  /// 安全解析智云可能为秒级或毫秒级的时间戳
+  /// 根据浙大标准作息节次（第 1..13 节）推导首节上课时间（时, 分）
+  static ({int hour, int minute})? _extractZjuSectionStartClock(String text) {
+    final secMatch = RegExp(r'第\s*(\d{1,2})').firstMatch(text);
+    if (secMatch == null) return null;
+    final sec = int.tryParse(secMatch.group(1)!);
+    switch (sec) {
+      case 1:
+        return (hour: 8, minute: 0);
+      case 2:
+        return (hour: 8, minute: 50);
+      case 3:
+        return (hour: 10, minute: 0);
+      case 4:
+        return (hour: 10, minute: 50);
+      case 5:
+        return (hour: 11, minute: 40);
+      case 6:
+        return (hour: 13, minute: 25);
+      case 7:
+        return (hour: 14, minute: 15);
+      case 8:
+        return (hour: 15, minute: 5);
+      case 9:
+        return (hour: 16, minute: 15);
+      case 10:
+        return (hour: 17, minute: 5);
+      case 11:
+        return (hour: 18, minute: 50);
+      case 12:
+        return (hour: 19, minute: 40);
+      case 13:
+        return (hour: 20, minute: 30);
+      default:
+        return null;
+    }
+  }
+
+  static String _combinedCatalogueItemTitles(Map? item) {
+    if (item == null) return '';
+    final subTitle = item['sub_title']?.toString().trim() ?? '';
+    final title = item['title']?.toString().trim() ?? '';
+    if (subTitle.isNotEmpty && title.isNotEmpty && subTitle != title) {
+      return '$subTitle $title';
+    }
+    return subTitle.isNotEmpty ? subTitle : title;
+  }
+
+  /// 从课节条目提取日期时间：优先时间戳，其次 date 字段，最后从形如 "2026-12-15第1-2节" 的标题解析日期与节次时刻
+  static DateTime? _extractLessonDateFromItem(Map? item) {
+    if (item == null) return null;
+    final ts = parseZhiyunTimestamp(_rawStartAt(item));
+    if (ts != null) return ts;
+    final dateField = parseZhiyunTimestamp(item['date']);
+    final combinedTitle = _combinedCatalogueItemTitles(item);
+    if (dateField != null) {
+      if (dateField.hour == 0 && dateField.minute == 0) {
+        final clock = _extractZjuSectionStartClock(combinedTitle);
+        if (clock != null) {
+          return DateTime(
+            dateField.year,
+            dateField.month,
+            dateField.day,
+            clock.hour,
+            clock.minute,
+          );
+        }
+      }
+      return dateField;
+    }
+    final ymdMatch = RegExp(
+      r'(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})',
+    ).firstMatch(combinedTitle);
+    if (ymdMatch != null) {
+      final y = int.tryParse(ymdMatch.group(1)!);
+      final m = int.tryParse(ymdMatch.group(2)!);
+      final d = int.tryParse(ymdMatch.group(3)!);
+      if (y != null &&
+          m != null &&
+          d != null &&
+          m >= 1 &&
+          m <= 12 &&
+          d >= 1 &&
+          d <= 31) {
+        final clock = _extractZjuSectionStartClock(combinedTitle);
+        final hmMatch = clock == null
+            ? RegExp(r'(\d{1,2}):(\d{2})').firstMatch(combinedTitle)
+            : null;
+        final hour =
+            clock?.hour ??
+            (hmMatch != null ? int.parse(hmMatch.group(1)!) : 0);
+        final minute =
+            clock?.minute ??
+            (hmMatch != null ? int.parse(hmMatch.group(2)!) : 0);
+        return DateTime(y, m, d, hour, minute);
+      }
+    }
+    return null;
+  }
+
+  /// 安全解析智云可能为秒级、毫秒级或日期字符串的时间戳
   static DateTime? parseZhiyunTimestamp(dynamic value) {
     if (value == null) return null;
-    final numVal = int.tryParse(value.toString());
-    if (numVal == null || numVal <= 0) return null;
-    if (numVal > 100000000000) {
-      return DateTime.fromMillisecondsSinceEpoch(numVal);
-    } else {
-      return DateTime.fromMillisecondsSinceEpoch(numVal * 1000);
+    if (value is DateTime) return value;
+    final rawStr = value.toString().trim();
+    if (rawStr.isEmpty) return null;
+    final numVal = int.tryParse(rawStr);
+    if (numVal != null) {
+      if (numVal <= 0) return null;
+      if (numVal > 100000000000) {
+        return DateTime.fromMillisecondsSinceEpoch(numVal);
+      } else {
+        return DateTime.fromMillisecondsSinceEpoch(numVal * 1000);
+      }
     }
+    final doubleVal = double.tryParse(rawStr);
+    if (doubleVal != null) {
+      final asInt = doubleVal.toInt();
+      if (asInt <= 0) return null;
+      return asInt > 100000000000
+          ? DateTime.fromMillisecondsSinceEpoch(asInt)
+          : DateTime.fromMillisecondsSinceEpoch(asInt * 1000);
+    }
+    return DateTime.tryParse(rawStr) ??
+        DateTime.tryParse(rawStr.replaceAll('/', '-'));
   }
 
   /// 对课程名进行多维度归一化处理（用于智能模糊匹配教务网课程与智云“我的课程”）
@@ -823,6 +1152,21 @@ class ZhiyunService {
     s = s.replaceAll(_academicYearTagRegex, '');
     // 去除末尾诸如 (01), (02), (1班) 的教学班编号（绝不去除 (3) 单数字序号）
     s = s.replaceAll(RegExp(r'\((0\d+|\d{2,}|\d+班)\)$'), '');
+    // 统一末尾或括号包裹的 ASCII 罗马数字 I/II/III/IV 为阿拉伯数字（如 微积分(甲)I -> 微积分(甲)1）
+    s = s.replaceAllMapped(
+      RegExp(r'([\u4e00-\u9fa5\(\[\)\]\s])(iv|iii|ii|i)([\)\]\s]*)$'),
+      (m) {
+        final roman = m.group(2)!;
+        final mapped = roman == 'iv'
+            ? '4'
+            : roman == 'iii'
+            ? '3'
+            : roman == 'ii'
+            ? '2'
+            : '1';
+        return '${m.group(1)}$mapped${m.group(3)}';
+      },
+    );
     // 统一罗马数字为阿拉伯数字
     s = s
         .replaceAll('ⅰ', '1')
@@ -1472,7 +1816,7 @@ class ZhiyunService {
     if (hint.halfTag == null && hint.academicYearStart == null) return false;
     final lessonDates = <DateTime>[];
     for (final item in catalogue) {
-      final dt = parseZhiyunTimestamp(_rawStartAt(item));
+      final dt = _extractLessonDateFromItem(item);
       if (dt != null) lessonDates.add(dt);
     }
     final title = meta?['title']?.toString() ?? '';
@@ -1595,27 +1939,35 @@ class ZhiyunService {
     if (box == null) return;
     if (box.get('zhiyun_cache_schema_v') == _kCacheSchemaVersion) return;
 
-    final hasLegacySync =
-        box.containsKey('zhiyun_my_courses_time') ||
-        box.keys.any((k) => k is String && k.startsWith('zhiyun_cid_'));
-    if (hasLegacySync) {
-      final staleKeys = <dynamic>[];
-      for (final key in box.keys) {
-        if (key is String &&
-            (key.startsWith('zhiyun_cid_') ||
-                key.startsWith('zhiyun_last_played_') ||
-                key == 'zhiyun_my_courses' ||
-                key == 'zhiyun_my_courses_time' ||
-                key == 'zhiyun_my_sessions')) {
-          staleKeys.add(key);
-        }
+    final staleKeys = <dynamic>[];
+    for (final key in box.keys) {
+      if (key is String &&
+          (key == 'zhiyun_token' ||
+              key == 'zhiyun_raw_token_cookie' ||
+              key == 'zhiyun_cookie_header' ||
+              key == 'zhiyun_my_courses' ||
+              key == 'zhiyun_my_courses_time' ||
+              key == 'zhiyun_my_sessions' ||
+              key.startsWith('zhiyun_cid_') ||
+              key.startsWith('zhiyun_cat_') ||
+              key.startsWith('zhiyun_meta_') ||
+              key.startsWith('zhiyun_last_played_'))) {
+        staleKeys.add(key);
       }
-      for (final key in staleKeys) {
-        box.delete(key);
-      }
-      _userCourseIds.clear();
-      _knownSubIds.clear();
     }
+    for (final key in staleKeys) {
+      box.delete(key);
+    }
+    _userCourseIds.clear();
+    _knownSubIds.clear();
+    _catalogueCache.clear();
+    _catalogueCacheTime.clear();
+    _courseDetailMetaCache.clear();
+    _lessonAvailabilityCache.clear();
+    _liveSubItemCache.clear();
+    _cachedZhiyunToken = null;
+    _cachedRawTokenCookie = null;
+    _cachedZhiyunCookieHeader = null;
     box.put('zhiyun_cache_schema_v', _kCacheSchemaVersion);
   }
 
@@ -2052,7 +2404,7 @@ class ZhiyunService {
 
         final lessonDates = <DateTime>[];
         for (final item in catalogue) {
-          final dt = parseZhiyunTimestamp(_rawStartAt(item));
+          final dt = _extractLessonDateFromItem(item);
           if (dt != null) lessonDates.add(dt);
         }
 
@@ -2200,6 +2552,7 @@ class ZhiyunService {
     String courseId, {
     bool forceRefresh = false,
   }) async {
+    _ensureCacheSchemaUpgraded();
     final cached = _catalogueCache[courseId];
     final cacheTime = _catalogueCacheTime[courseId];
     if (!forceRefresh &&
@@ -2295,7 +2648,7 @@ class ZhiyunService {
       for (final base in detailBases) {
         try {
           final detailUri = Uri.parse(
-            '$base/courseapi/v3/multi-search/get-course-detail?course_id=$courseId${account != null ? '&student=$account' : ''}',
+            '$base/courseapi/v3/multi-search/get-course-detail?course_id=$courseId&sub_type=${account != null ? '&student=$account' : ''}',
           );
           final json = await fetchCatalogueJson(detailUri);
           if (json != null &&
@@ -2478,6 +2831,7 @@ class ZhiyunService {
 
       if (isChapterNode(node)) {
         for (final childKey in const [
+          'child',
           'children',
           'sub_list',
           'subs',
@@ -2518,12 +2872,18 @@ class ZhiyunService {
     if (data['sub_list'] != null) {
       walkNode(data['sub_list']);
     }
-    // 3. 兼容 list / subs 等备用字段
-    if (data['list'] != null) {
-      walkNode(data['list']);
-    }
-    if (data['subs'] != null) {
-      walkNode(data['subs']);
+    // 3. 兼容手动章节 capList、正在直播节点 courseLiveObj 以及 list / subs 等备用字段
+    for (final extraKey in const [
+      'capList',
+      'cap_list',
+      'courseLiveObj',
+      'course_live_obj',
+      'list',
+      'subs',
+    ]) {
+      if (data[extraKey] != null) {
+        walkNode(data[extraKey]);
+      }
     }
     return result;
   }
@@ -2597,6 +2957,8 @@ class ZhiyunService {
       final looksLikeLesson =
           node['sub_id'] != null ||
           node['subId'] != null ||
+          node['sub_title'] != null ||
+          node['sub_status'] != null ||
           node['course_subject'] != null ||
           node['final_sub_setting'] is Map ||
           node['save_playback'] != null ||
@@ -2666,14 +3028,15 @@ class ZhiyunService {
     for (final item in list) {
       final subId = item['sub_id']?.toString();
       if (subId == null || subId.isEmpty || subId == courseId) continue;
-      final startAt = int.tryParse(_rawStartAt(item)?.toString() ?? '');
-      if (startAt != null && startAt > 0) {
-        final dt = DateTime.fromMillisecondsSinceEpoch(startAt * 1000);
+      final dt = _extractLessonDateFromItem(item);
+      if (dt != null) {
         final dKey =
             '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
         _knownSubIds['${courseId}_$dKey'] = subId;
-        _knownSubIds['${courseId}_${dKey}_${dt.hour}'] = subId;
-        _knownSubIds['${courseId}_${dKey}_${dt.hour}_${dt.minute}'] = subId;
+        if (dt.hour != 0 || dt.minute != 0) {
+          _knownSubIds['${courseId}_${dKey}_${dt.hour}'] = subId;
+          _knownSubIds['${courseId}_${dKey}_${dt.hour}_${dt.minute}'] = subId;
+        }
       } else if (item['date'] != null) {
         final dateStr = item['date'].toString().split(' ').first;
         if (dateStr.isNotEmpty) {
@@ -3079,6 +3442,8 @@ class ZhiyunService {
     final liveStatus = item?['live_status']?.toString() ?? '';
     if (status == '3' ||
         status == '4' ||
+        status == '5' ||
+        status == '6' ||
         subStatus == '3' ||
         subStatus == '5' ||
         subStatus == '6' ||
@@ -3276,7 +3641,7 @@ class ZhiyunService {
     }
     final status = item['status']?.toString();
     final subStatus = item['sub_status']?.toString();
-    if (status == '4' || status == '3' || subStatus == '6') {
+    if (status == '4' || status == '3' || status == '6' || subStatus == '6') {
       return true;
     }
     // 智云前端对独立上传的点播课节 type='video' 直接显示“播放”
@@ -3438,8 +3803,7 @@ class ZhiyunService {
         return p;
       }
     }
-    final title =
-        item['title']?.toString() ?? item['sub_title']?.toString() ?? '';
+    final title = _combinedCatalogueItemTitles(item);
     final timeMatch = RegExp(r'(\d{1,2}):(\d{2})').firstMatch(title);
     if (timeMatch != null) {
       final h = int.parse(timeMatch.group(1)!);
@@ -3450,6 +3814,16 @@ class ZhiyunService {
         fallbackDate.day,
         h,
         m,
+      );
+    }
+    final secClock = _extractZjuSectionStartClock(title);
+    if (secClock != null) {
+      return DateTime(
+        fallbackDate.year,
+        fallbackDate.month,
+        fallbackDate.day,
+        secClock.hour,
+        secClock.minute,
       );
     }
     return null;
@@ -3477,13 +3851,8 @@ class ZhiyunService {
     // 1. 筛选出属于目标日期的所有候选课节
     final sameDateItems = <Map<String, dynamic>>[];
     for (final item in catalogue) {
-      DateTime? itemDate = parseZhiyunTimestamp(_rawStartAt(item));
-      if (itemDate == null && item['date'] != null) {
-        itemDate = DateTime.tryParse(item['date'].toString());
-      }
-
-      final title =
-          item['title']?.toString() ?? item['sub_title']?.toString() ?? '';
+      final itemDate = _extractLessonDateFromItem(item);
+      final title = _combinedCatalogueItemTitles(item);
 
       final isSameDay =
           itemDate != null &&
@@ -3559,10 +3928,7 @@ class ZhiyunService {
         final secNum = periodSectionMatch.group(1);
         if (secNum != null) {
           for (final item in sameDateItems) {
-            final title =
-                item['title']?.toString() ??
-                item['sub_title']?.toString() ??
-                '';
+            final title = _combinedCatalogueItemTitles(item);
             if (title.contains('第$secNum') ||
                 title.contains('第 $secNum') ||
                 title.contains('$secNum节')) {
@@ -3729,9 +4095,18 @@ class ZhiyunService {
       }
     }
 
-    final rawTitle = (itemForCheck?['title'] ?? itemForCheck?['sub_title'])
-        ?.toString()
-        .trim();
+    final rawSubTitle = itemForCheck?['sub_title']?.toString().trim();
+    final rawPrimaryTitle = itemForCheck?['title']?.toString().trim();
+    final rawTitle =
+        (rawSubTitle != null &&
+            rawSubTitle.isNotEmpty &&
+            (rawPrimaryTitle == null ||
+                rawPrimaryTitle.isEmpty ||
+                matchesCourseName(courseName, rawPrimaryTitle)))
+        ? rawSubTitle
+        : (rawPrimaryTitle != null && rawPrimaryTitle.isNotEmpty
+              ? rawPrimaryTitle
+              : rawSubTitle);
     final lessonTitle = (rawTitle != null && rawTitle.isNotEmpty)
         ? rawTitle
         : (isLive
@@ -4250,20 +4625,26 @@ class ZhiyunService {
 
       final dateUnpadded =
           '${targetDate.year}-${targetDate.month}-${targetDate.day}';
-      // 智云 get-my-course-day 标准参数为 date=YYYY-MM-DD（部署于 yjapi.cmc.zju.edu.cn）
+      // 智云前端 getDayCourse 标准参数为 day=YYYY-MM-DD（兼容旧版 date= 与 schedule 列表）
       final uris = <Uri>[
         Uri.parse(
-          'https://yjapi.cmc.zju.edu.cn/courseapi/v2/course-live/get-my-course-day?date=$dateKey',
-        ),
-        Uri.parse(
-          '$_kZhiyunBaseUrl/courseapi/v2/course-live/get-my-course-day?date=$dateKey&tenant_code=$_kTenantCode',
+          '$_kZhiyunApiBaseUrl/courseapi/v2/course-live/get-my-course-day?day=$dateKey&tenant_code=$_kTenantCode',
         ),
         if (dateUnpadded != dateKey)
           Uri.parse(
-            'https://yjapi.cmc.zju.edu.cn/courseapi/v2/course-live/get-my-course-day?date=$dateUnpadded',
+            '$_kZhiyunApiBaseUrl/courseapi/v2/course-live/get-my-course-day?day=$dateUnpadded&tenant_code=$_kTenantCode',
           ),
         Uri.parse(
-          'https://yjapi.cmc.zju.edu.cn/courseapi/v2/course-live/search-live-course-list?all=1&course_id=$courseId&need_time_quantum=1&unique_course=1&with_sub_duration=1&with_sub_data=1&with_room_data=1&show_all=1&show_delete=2',
+          '$_kZhiyunBaseUrl/courseapi/v2/course-live/get-my-course-day?day=$dateKey&tenant_code=$_kTenantCode',
+        ),
+        Uri.parse(
+          '$_kZhiyunApiBaseUrl/courseapi/v2/course-live/get-my-course-day?date=$dateKey&tenant_code=$_kTenantCode',
+        ),
+        Uri.parse(
+          '$_kZhiyunApiBaseUrl/courseapi/v2/schedule/search-live-course-list?course_id=$courseId&show_all=1&show_delete=1&with_sub_duration=1&start_at_asc=1',
+        ),
+        Uri.parse(
+          '$_kZhiyunApiBaseUrl/courseapi/v2/course-live/search-live-course-list?all=1&course_id=$courseId&need_time_quantum=1&unique_course=1&with_sub_duration=1&with_sub_data=1&with_room_data=1&show_all=1&show_delete=2',
         ),
         Uri.parse(
           '$_kZhiyunBaseUrl/courseapi/v2/course-live/search-live-course-list?all=1&course_id=$courseId&need_time_quantum=1&unique_course=1&with_sub_duration=1&with_sub_data=1&with_room_data=1&show_all=1&show_delete=2',
@@ -4273,18 +4654,9 @@ class ZhiyunService {
       Future<(int, String)> requestJson(Uri uri, String? tk) async {
         final req = await client.getUrl(uri);
         req.followRedirects = false;
-        req.headers.set('Accept', 'application/json');
-        if (tk != null && tk.isNotEmpty) {
-          req.headers.set('Authorization', 'Bearer $tk');
-          req.headers.set('Cookie', buildZhiyunCookieHeader(tk));
-        }
-        req.headers.set('Origin', 'https://classroom.zju.edu.cn');
-        req.headers.set('Referer', 'https://classroom.zju.edu.cn/');
-        req.headers.set(
-          'User-Agent',
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        );
+        _applyZhiyunApiHeaders(req, tk);
         final resp = await req.close().timeout(const Duration(seconds: 6));
+        _syncServerClockFromResponse(resp);
         final body = await resp.transform(utf8.decoder).join();
         return (resp.statusCode, body);
       }
@@ -4427,18 +4799,13 @@ class ZhiyunService {
     final client = createHttpClient();
 
     try {
-      String? u = username;
-      String? p = password;
-      if (u == null || p == null) {
-        try {
-          if (Get.isRegistered<DatabaseHelper>(tag: 'db')) {
-            final db = Get.find<DatabaseHelper>(tag: 'db');
-            final scholar = await db.getScholar();
-            u = scholar.username;
-            p = scholar.password;
-          }
-        } catch (_) {}
-      }
+      _ensureCacheSchemaUpgraded();
+      final resolvedCreds = await _resolveZjuCredentials(
+        username: username,
+        password: password,
+      );
+      final u = resolvedCreds?.username ?? username?.trim();
+      final p = resolvedCreds?.password ?? password;
 
       if (u != null && u.isNotEmpty) {
         await ensureAccountScope(u);
@@ -4459,6 +4826,13 @@ class ZhiyunService {
       token ??= getCachedZhiyunToken();
       if (token == null || token.isEmpty) {
         debugPrint('[ZhiyunService] 暂无有效智云 Token，跳过课程自动同步');
+        _logZhiyun(
+          'sync',
+          (u == null || u.isEmpty || p == null || p.isEmpty)
+              ? '跳过智云课程同步：缺少学号或密码凭据'
+              : '跳过智云课程同步：未获取到有效智云 Token',
+          level: CelechronLogLevel.warning,
+        );
         return 0;
       }
       var authToken = token;
@@ -4661,6 +5035,9 @@ class ZhiyunService {
                     foundSessions.add({
                       'course_id': cid,
                       'course_title': title,
+                      if (c['sub_title'] != null &&
+                          c['sub_title'].toString().trim().isNotEmpty)
+                        'sub_title': c['sub_title'].toString().trim(),
                       'sub_id': (subId != null && subId != cid) ? subId : '',
                       if (teacher != null && teacher.isNotEmpty)
                         'teacher': teacher,
@@ -4896,21 +5273,60 @@ class ZhiyunService {
       }
 
       debugPrint('[ZhiyunService] 从“我的课程”成功同步 $count 门专属课程 ID');
+      _logZhiyun(
+        'sync',
+        '成功同步智云课程 $count 门（排课记录 ${foundSessions.length} 条）',
+      );
       return count;
     } catch (e, stack) {
       debugPrint('[ZhiyunService] 同步“我的课程”发生异常: $e\n$stack');
+      _logZhiyun(
+        'sync',
+        '同步智云课程异常: $e',
+        level: CelechronLogLevel.warning,
+      );
       return 0;
     } finally {
       client.close(force: true);
     }
   }
 
-  /// 执行智云 CAS 认证握手并提取 Authorization Token
+  /// 执行智云 CAS 认证握手并提取经 /courseapi/userapi/v1/infosimple 实测验证的 Authorization Token
   static Future<String?> _loginZhiyunCas(
     HttpClient httpClient,
     Cookie ssoCookie,
   ) async {
-    Future<String?> runHandshake(Uri startUri) async {
+    String? extractTokenFromUri(Uri uri) {
+      final qToken =
+          sanitizeZhiyunToken(uri.queryParameters['token']) ??
+          sanitizeZhiyunToken(uri.queryParameters['_token']);
+      if (qToken != null && qToken.isNotEmpty) return qToken;
+      if (uri.fragment.isNotEmpty) {
+        final qIdx = uri.fragment.indexOf('?');
+        if (qIdx >= 0 && qIdx + 1 < uri.fragment.length) {
+          try {
+            final fragParams = Uri.splitQueryString(
+              uri.fragment.substring(qIdx + 1),
+            );
+            final fToken =
+                sanitizeZhiyunToken(fragParams['token']) ??
+                sanitizeZhiyunToken(fragParams['_token']);
+            if (fToken != null && fToken.isNotEmpty) return fToken;
+          } catch (_) {}
+        }
+      }
+      return null;
+    }
+
+    Future<
+      ({
+        String? token,
+        bool verified,
+        String? rawCookie,
+        String? cookieHeader,
+      })
+    >
+    runHandshake(Uri startUri) async {
       final cookieJar =
           <String, ({Cookie cookie, String domain, bool hostOnly})>{};
 
@@ -4954,9 +5370,10 @@ class ZhiyunService {
 
       var current = startUri;
       String? token;
+      String? latestJwtCookieToken;
       String? rawSignedTokenCookie;
 
-      for (var hop = 0; hop < 16; hop++) {
+      for (var hop = 0; hop < 24; hop++) {
         final outgoing = cookiesFor(current);
         final req = await httpClient
             .getUrl(current)
@@ -4972,53 +5389,40 @@ class ZhiyunService {
         final resp = await req.close().timeout(const Duration(seconds: 8));
         _syncServerClockFromResponse(resp);
 
-        final xAuthHeader = resp.headers.value('x-auth-token')?.trim();
-        if ((token == null || token.isEmpty) &&
-            xAuthHeader != null &&
-            xAuthHeader.isNotEmpty) {
+        final xAuthHeader = sanitizeZhiyunToken(
+          resp.headers.value('x-auth-token'),
+        );
+        if (xAuthHeader != null && xAuthHeader.isNotEmpty) {
           token = xAuthHeader;
         }
 
         for (final c in resp.cookies) {
           storeCookie(c, current);
+          final cName = c.name.trim();
           final raw = c.value;
-          String decoded;
-          try {
-            decoded = Uri.decodeComponent(raw);
-          } catch (_) {
-            decoded = raw;
-          }
-
-          // 1. PHP 序列化形式：{i:...;s:...:"_token";...s:...:"<token>";}
-          final match = RegExp(
-            r'\{i:\d+;s:\d+:"_token";i:\d+;s:\d+:"([^"]+)";\}',
-          ).firstMatch(decoded);
-          if (match != null) {
-            token = match.group(1);
-            if (c.name == '_token' && raw.isNotEmpty) {
-              rawSignedTokenCookie = raw;
+          if (cName == 'JWTUser') {
+            final jwtVal = extractZhiyunTokenFromCookieValue(cName, raw);
+            if (jwtVal != null && jwtVal.isNotEmpty) {
+              latestJwtCookieToken = jwtVal;
             }
+            continue;
           }
-
-          // 2. 直接以 _token 或 token 命名的 Cookie
-          if (token == null && (c.name == '_token' || c.name == 'token')) {
-            if (decoded.contains('_token')) {
-              final m = RegExp(r'"([^"]{20,})"').firstMatch(decoded);
-              token = m?.group(1) ?? c.value;
-              if (c.name == '_token' && raw.isNotEmpty) {
-                rawSignedTokenCookie = raw;
-              }
-            } else if (c.value.isNotEmpty) {
-              token = c.value;
+          final extracted = extractZhiyunTokenFromCookieValue(cName, raw);
+          if (extracted != null && extracted.isNotEmpty) {
+            // 后置节点（如 yjapi.cmc.zju.edu.cn/casapi）签发的有效 _token 覆盖前置跳板节点，
+            // 同时彻底忽略 s:0:"" 空签名占位 Cookie
+            token = extracted;
+            if (cName == '_token' &&
+                raw.trim().isNotEmpty &&
+                !isEmptyYiiTokenCookie(raw)) {
+              rawSignedTokenCookie = raw.trim();
             }
           }
         }
 
-        if (current.queryParameters.containsKey('token')) {
-          token = current.queryParameters['token'];
-        }
-        if (current.queryParameters.containsKey('_token')) {
-          token = current.queryParameters['_token'];
+        final curUriToken = extractTokenFromUri(current);
+        if (curUriToken != null) {
+          token = curUriToken;
         }
 
         final loc = resp.headers.value(HttpHeaders.locationHeader);
@@ -5031,28 +5435,55 @@ class ZhiyunService {
             resolved = resolved.replace(scheme: 'https');
           }
           current = resolved;
-          if (current.queryParameters.containsKey('token')) {
-            token = current.queryParameters['token'];
-          }
-          if (current.queryParameters.containsKey('_token')) {
-            token = current.queryParameters['_token'];
+          final nextUriToken = extractTokenFromUri(current);
+          if (nextUriToken != null) {
+            token = nextUriToken;
           }
         } else {
           final body = await resp.transform(utf8.decoder).join();
           final metaMatch = RegExp(
-            r'''<meta\b[^>]*http-equiv=["']refresh["'][^>]*content=["']\d+;\s*URL=([^"']+)''',
+            r'''<meta\b[^>]*http-equiv=["']?refresh["']?[^>]*content=["']\s*\d+\s*;\s*url=([^"'>\s]+)''',
             caseSensitive: false,
           ).firstMatch(body);
           if (metaMatch != null && metaMatch.group(1) != null) {
             final nextHref = metaMatch.group(1)!.replaceAll('&amp;', '&');
             current = current.resolve(nextHref);
+            final nextUriToken = extractTokenFromUri(current);
+            if (nextUriToken != null) token = nextUriToken;
             continue;
+          }
+          if (body.length < 8192) {
+            final jsMatch =
+                RegExp(
+                  r'''(?:window\.|self\.|top\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']''',
+                  caseSensitive: false,
+                ).firstMatch(body) ??
+                RegExp(
+                  r'''location\.replace\(\s*["']([^"']+)["']\s*\)''',
+                  caseSensitive: false,
+                ).firstMatch(body);
+            final rawTarget = jsMatch?.group(1)?.trim();
+            if (rawTarget != null &&
+                (rawTarget.startsWith('https://') ||
+                    rawTarget.startsWith('http://') ||
+                    rawTarget.startsWith('/'))) {
+              final unescaped = rawTarget
+                  .replaceAll(r'\/', '/')
+                  .replaceAll('&amp;', '&');
+              final resolved = current.resolve(unescaped);
+              if (resolved != current) {
+                current = resolved;
+                final nextUriToken = extractTokenFromUri(current);
+                if (nextUriToken != null) token = nextUriToken;
+                continue;
+              }
+            }
           }
           break;
         }
       }
 
-      // 整理智云会话全量 Cookie（含 JWTUser、签名 _token、login_cmc_id、tenant_code 等）
+      // 整理智云会话全量 Cookie（含 JWTUser、非空签名 _token、login_cmc_id、tenant_code 等，剔除空 s:0:"" 占位壳）
       final sessionCookies = <String, String>{};
       for (final rec in cookieJar.values) {
         final c = rec.cookie;
@@ -5066,56 +5497,139 @@ class ZhiyunService {
             rec.domain.contains('zjuam.zju.edu.cn')) {
           continue;
         }
+        if (cName == '_token' && isEmptyYiiTokenCookie(cVal)) {
+          continue;
+        }
         sessionCookies[cName] = cVal;
       }
+
+      token = sanitizeZhiyunToken(token);
       if (token == null || token.isEmpty) {
-        final jwtCookie = sessionCookies['JWTUser'];
-        if (jwtCookie != null && jwtCookie.isNotEmpty) {
-          try {
-            token = Uri.decodeComponent(jwtCookie);
-          } catch (_) {
-            token = jwtCookie;
-          }
-        }
-      }
-      if (sessionCookies.isNotEmpty) {
-        final serializedJar = sessionCookies.entries
-            .map((e) => '${e.key}=${e.value}')
-            .join('; ');
-        _cachedZhiyunCookieHeader = serializedJar;
-        _getHiveBox()?.put('zhiyun_cookie_header', serializedJar);
+        token =
+            latestJwtCookieToken ??
+            extractZhiyunTokenFromCookieValue(
+              'JWTUser',
+              sessionCookies['JWTUser'] ?? '',
+            );
       }
 
+      final serializedJar = sessionCookies.isNotEmpty
+          ? sessionCookies.entries
+                .map((e) => '${e.key}=${e.value}')
+                .join('; ')
+          : null;
+
+      var verified = false;
       if (token != null && token.isNotEmpty) {
-        _cachedZhiyunToken = token;
-        final box = _getHiveBox();
-        box?.put('zhiyun_token', token);
+        final prevHeader = _cachedZhiyunCookieHeader;
+        final prevRawCookie = _cachedRawTokenCookie;
+        if (serializedJar != null && serializedJar.isNotEmpty) {
+          _cachedZhiyunCookieHeader = serializedJar;
+        }
         if (rawSignedTokenCookie != null && rawSignedTokenCookie.isNotEmpty) {
           _cachedRawTokenCookie = rawSignedTokenCookie;
-          box?.put('zhiyun_raw_token_cookie', rawSignedTokenCookie);
         }
-        // 使用新版 /courseapi/userapi/v1/infosimple 校验 Token 并同步真实学号/用户 ID
-        await _probeZhiyunUserInfo(httpClient, token);
+        verified = await _probeZhiyunUserInfo(httpClient, token);
+        if (!verified) {
+          _cachedZhiyunCookieHeader = prevHeader;
+          _cachedRawTokenCookie = prevRawCookie;
+        }
       }
-      return token;
+
+      return (
+        token: token,
+        verified: verified,
+        rawCookie: rawSignedTokenCookie,
+        cookieHeader: serializedJar,
+      );
     }
 
     try {
-      // 优先使用与 classroom.zju.edu.cn/static/config.js (CASAUTYPE: '') 一致的直达 OAuth 入口，
-      // 避免 auType=cmc 额外跳转导致的跨子域 PHPSESSID 冲突；失败时自动回退 auType=cmc。
-      final primaryUri = Uri.parse(
-        'https://tgmedia.cmc.zju.edu.cn/index.php?r=auth/login&auType=&tenant_code=112&forward=https%3A%2F%2Fclassroom.zju.edu.cn%2F',
-      );
-      var token = await runHandshake(primaryUri);
-      if (token == null || token.isEmpty) {
-        final fallbackUri = Uri.parse(
+      // 严格遵循智云课堂前端 loginNowCmc 实际认证链路：
+      // 1. 首选 auType=cmc（贯穿 tgmedia -> passport -> yjapi/casapi，签发 /courseapi/* 认可的正式 Token）；
+      // 2. 次选直连 yjapi.cmc.zju.edu.cn/casapi；
+      // 3. 兜底回退旧版 auType=，且每一路均以 /courseapi/userapi/v1/infosimple 实测通过为准。
+      final handshakeCandidates = <Uri>[
+        Uri.parse(
           'https://tgmedia.cmc.zju.edu.cn/index.php?r=auth/login&auType=cmc&tenant_code=112&forward=https%3A%2F%2Fclassroom.zju.edu.cn%2F',
-        );
-        token = await runHandshake(fallbackUri);
+        ),
+        Uri.parse(
+          'https://yjapi.cmc.zju.edu.cn/casapi/index.php?r=auth/login&tenant_code=112&forward=https%3A%2F%2Fclassroom.zju.edu.cn%2F',
+        ),
+        Uri.parse(
+          'https://tgmedia.cmc.zju.edu.cn/index.php?r=auth/login&auType=&tenant_code=112&forward=https%3A%2F%2Fclassroom.zju.edu.cn%2F',
+        ),
+      ];
+
+      ({
+        String? token,
+        bool verified,
+        String? rawCookie,
+        String? cookieHeader,
+      })?
+      unverifiedCandidate;
+
+      for (final candidateUri in handshakeCandidates) {
+        final res = await runHandshake(candidateUri);
+        if (res.verified && res.token != null && res.token!.isNotEmpty) {
+          _cachedZhiyunToken = res.token;
+          final box = _getHiveBox();
+          box?.put('zhiyun_token', res.token);
+          if (res.cookieHeader != null && res.cookieHeader!.isNotEmpty) {
+            _cachedZhiyunCookieHeader = res.cookieHeader;
+            box?.put('zhiyun_cookie_header', res.cookieHeader);
+          }
+          if (res.rawCookie != null && res.rawCookie!.isNotEmpty) {
+            _cachedRawTokenCookie = res.rawCookie;
+            box?.put('zhiyun_raw_token_cookie', res.rawCookie);
+          }
+          _logZhiyun('auth', '智云 CAS 认证握手成功并通过 infosimple 校验');
+          return res.token;
+        }
+        if (unverifiedCandidate == null &&
+            res.token != null &&
+            res.token!.isNotEmpty) {
+          unverifiedCandidate = res;
+        }
       }
-      return token;
+
+      if (unverifiedCandidate != null &&
+          unverifiedCandidate.token != null &&
+          unverifiedCandidate.token!.isNotEmpty) {
+        _cachedZhiyunToken = unverifiedCandidate.token;
+        final box = _getHiveBox();
+        box?.put('zhiyun_token', unverifiedCandidate.token);
+        if (unverifiedCandidate.cookieHeader != null &&
+            unverifiedCandidate.cookieHeader!.isNotEmpty) {
+          _cachedZhiyunCookieHeader = unverifiedCandidate.cookieHeader;
+          box?.put('zhiyun_cookie_header', unverifiedCandidate.cookieHeader);
+        }
+        if (unverifiedCandidate.rawCookie != null &&
+            unverifiedCandidate.rawCookie!.isNotEmpty) {
+          _cachedRawTokenCookie = unverifiedCandidate.rawCookie;
+          box?.put('zhiyun_raw_token_cookie', unverifiedCandidate.rawCookie);
+        }
+        _logZhiyun(
+          'auth',
+          '智云 CAS 握手已提取候选 Token（infosimple 未响应，按候选降级）',
+          level: CelechronLogLevel.warning,
+        );
+        return unverifiedCandidate.token;
+      }
+
+      _logZhiyun(
+        'auth',
+        '智云 CAS 认证握手未获取到有效 Token',
+        level: CelechronLogLevel.warning,
+      );
+      return null;
     } catch (e) {
       debugPrint('[ZhiyunService] CAS 认证握手异常: $e');
+      _logZhiyun(
+        'auth',
+        '智云 CAS 认证握手异常: $e',
+        level: CelechronLogLevel.warning,
+      );
       return null;
     }
   }

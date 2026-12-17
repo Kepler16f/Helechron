@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:celechron/model/course.dart';
+import 'package:celechron/model/period.dart';
 import 'package:celechron/model/session.dart';
 import 'package:celechron/services/file_download_share_helper.dart';
+import 'package:celechron/services/secure_storage_service.dart';
 import 'package:celechron/services/zhiyun_service.dart';
 import 'package:hive/hive.dart';
 
@@ -1245,5 +1247,239 @@ void main() {
         isFalse,
       );
     });
+
+    test(
+      '真实智云 get-course-detail 含 lecturer_name 的课节（微积分（甲）Ⅰ course_id=86957 sub_id=2009484）完整保留 sub_id 并精准匹配第1-2节回放',
+      () {
+        final realDetailData = {
+          'id': '86957',
+          'title': '微积分（甲）Ⅰ',
+          'realname': '测试教师',
+          'auto_chapter': true,
+          'origin_sub_list': [
+            {
+              'id': '2009484',
+              'sub_title': '2026-12-15第1-2节',
+              'lecturer_name': '测试教师',
+              'type': 'course_live',
+              'sub_status': '6',
+              'class_begin': '0',
+            },
+            {
+              'id': '2009650',
+              'sub_title': '2026-12-15第6-7节',
+              'lecturer_name': '测试教师',
+              'type': 'course_live',
+              'sub_status': '6',
+              'class_begin': '0',
+            },
+          ],
+          'capList': [
+            {
+              'id': 'cap_root',
+              'type': 'chapter',
+              'title': '第十二周',
+              'child': [
+                {
+                  'id': 'cap_sub',
+                  'type': 'chapter',
+                  'title': '周二课节',
+                  'child': [
+                    {
+                      'id': '2009999',
+                      'sub_title': '2026-12-16第3-4节',
+                      'lecturer_name': '测试教师',
+                      'type': 'course_live',
+                      'sub_status': '6',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+
+        final list = ZhiyunService.extractCatalogueItemsFromDetailData(
+          realDetailData,
+          knownCourseId: '86957',
+        );
+        expect(list, hasLength(3));
+        expect(
+          list.map((e) => e['sub_id']),
+          containsAll(['2009484', '2009650', '2009999']),
+        );
+        for (final item in list) {
+          expect(ZhiyunService.checkHasReplay(item: item), isTrue);
+          expect(ZhiyunService.checkIsLive(item: item), isFalse);
+        }
+
+        final morningPeriod = Period(
+          uid: 'calc-20261215-12',
+          fromUid: '86957',
+          type: PeriodType.classes,
+          summary: '微积分（甲）Ⅰ',
+          description: '第1-2节',
+          startTime: DateTime(2026, 12, 15, 8, 0),
+          endTime: DateTime(2026, 12, 15, 9, 35),
+        );
+        final matchedMorning = ZhiyunService.findBestMatchingCatalogueItem(
+          catalogue: list,
+          targetDate: DateTime(2026, 12, 15, 8, 0),
+          period: morningPeriod,
+        );
+        expect(matchedMorning?['sub_id'], equals('2009484'));
+        expect(
+          ZhiyunService.buildLivingroomUrl(
+            '86957',
+            matchedMorning!['sub_id'].toString(),
+          ),
+          equals(
+            'https://classroom.zju.edu.cn/livingroom?course_id=86957&sub_id=2009484&tenant_code=112',
+          ),
+        );
+
+        final afternoonPeriod = Period(
+          uid: 'calc-20261215-67',
+          fromUid: '86957',
+          type: PeriodType.classes,
+          summary: '微积分（甲）Ⅰ',
+          description: '第6-7节',
+          startTime: DateTime(2026, 12, 15, 13, 25),
+          endTime: DateTime(2026, 12, 15, 15, 0),
+        );
+        final matchedAfternoon = ZhiyunService.findBestMatchingCatalogueItem(
+          catalogue: list,
+          targetDate: DateTime(2026, 12, 15, 13, 25),
+          period: afternoonPeriod,
+        );
+        expect(matchedAfternoon?['sub_id'], equals('2009650'));
+      },
+    );
+
+    test(
+      'v2/course/catalogue 与 get-my-course-day 返回 status=6（无 sub_status）且 title 为课程名、sub_title 为节次时准确识别回放与 sub_id',
+      () {
+        final dayPayload = {
+          'code': 0,
+          'list': {
+            '1797292800': {
+              'course': [
+                {
+                  'id': '2009484',
+                  'course_id': '86957',
+                  'title': '微积分（甲）Ⅰ',
+                  'sub_title': '2026-12-15第1-2节',
+                  'lecturer_name': '测试教师',
+                  'status': '6',
+                },
+              ],
+            },
+          },
+        };
+        final extracted = ZhiyunService.extractSubItemsFromResponse(dayPayload);
+        expect(extracted, hasLength(1));
+        expect(extracted.first['course_id'], equals('86957'));
+        expect(extracted.first['sub_id'], equals('2009484'));
+        expect(ZhiyunService.checkHasReplay(item: extracted.first), isTrue);
+        expect(ZhiyunService.checkIsLive(item: extracted.first), isFalse);
+
+        final matched = ZhiyunService.findBestMatchingCatalogueItem(
+          catalogue: extracted,
+          targetDate: DateTime(2026, 12, 15, 8, 0),
+        );
+        expect(matched?['sub_id'], equals('2009484'));
+      },
+    );
+
+    test('Yii2 空 _token 占位 Cookie 严格拦截，有效签名 _token 正常解包，ASCII 罗马数字课程序号精准匹配', () {
+      const emptyYiiCookie =
+          'caa68fb34bf0992978d8e71a92817392bc1f73c76511c4896605b4086420d266a%3A2%3A%7Bi%3A0%3Bs%3A6%3A%22_token%22%3Bi%3A1%3Bs%3A0%3A%22%22%3B%7D';
+      expect(ZhiyunService.isEmptyYiiTokenCookie(emptyYiiCookie), isTrue);
+      expect(ZhiyunService.sanitizeZhiyunToken(emptyYiiCookie), isNull);
+      expect(
+        ZhiyunService.extractZhiyunTokenFromCookieValue(
+          '_token',
+          emptyYiiCookie,
+        ),
+        isNull,
+      );
+
+      const realJwt = 'eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.valid_payload.sig';
+      final validSignedYiiCookie =
+          '99887766554433221100aabbccddeeff99887766554433221100aabbccddeeff${Uri.encodeComponent('a:2:{i:0;s:6:"_token";i:1;s:${realJwt.length}:"$realJwt";}')}';
+      expect(
+        ZhiyunService.isEmptyYiiTokenCookie(validSignedYiiCookie),
+        isFalse,
+      );
+      expect(
+        ZhiyunService.extractZhiyunTokenFromCookieValue(
+          '_token',
+          validSignedYiiCookie,
+        ),
+        equals(realJwt),
+      );
+
+      expect(
+        ZhiyunService.matchesCourseName('微积分（甲）I', '微积分（甲）Ⅰ'),
+        isTrue,
+      );
+      expect(
+        ZhiyunService.matchesCourseName('微积分（甲）I', '微积分（甲）Ⅱ'),
+        isFalse,
+      );
+      expect(
+        ZhiyunService.matchesCourseName('大学物理（乙）II', '大学物理(乙)Ⅱ'),
+        isTrue,
+      );
+    });
+
+    test(
+      'FlutterSecureStorage 桌面加密 Box 并发读写单飞串行化与 0 字节损坏文件自愈测试',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp(
+          'helechron_secure_store_test_',
+        );
+        try {
+          Hive.init(tempDir.path);
+          final testCipher = HiveAesCipher(List<int>.filled(32, 0x5A));
+
+          // 模拟历史并发竞争遗留的 0 字节损坏 celechron_secure_store_enc.hive
+          // 以及回退明文 Box 中的旧凭据，验证打开时自动修复并迁移加密落盘
+          final legacyPlainBox = await Hive.openBox<String>(
+            'celechron_secure_store',
+          );
+          await legacyPlainBox.put('username', '3240100000');
+          await legacyPlainBox.close();
+
+          final corruptedFile = File(
+            '${tempDir.path}${Platform.pathSeparator}celechron_secure_store_enc.hive',
+          );
+          await corruptedFile.writeAsBytes(const <int>[], flush: true);
+
+          FlutterSecureStorage.disableMockForTesting(desktopCipher: testCipher);
+          const storage = FlutterSecureStorage();
+
+          // 并发触发多次读写，验证 _openingBoxFuture 单飞保护不会发生锁冲突或 0 字节截断
+          await Future.wait([
+            storage.write(key: 'username', value: '3240108888'),
+            storage.write(key: 'password', value: 'test_secret_pwd'),
+          ]);
+
+          final results = await Future.wait([
+            storage.read(key: 'username'),
+            storage.read(key: 'password'),
+          ]);
+          expect(results[0], equals('3240108888'));
+          expect(results[1], equals('test_secret_pwd'));
+          expect(await corruptedFile.length(), greaterThan(0));
+        } finally {
+          await Hive.close();
+          FlutterSecureStorage.setMockInitialValues({});
+          try {
+            await tempDir.delete(recursive: true);
+          } catch (_) {}
+        }
+      },
+    );
   });
 }

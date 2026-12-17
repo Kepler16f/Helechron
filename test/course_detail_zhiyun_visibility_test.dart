@@ -107,4 +107,49 @@ void main() {
       expect(find.byType(ZhiyunCard), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'ZhiyunCard displays re-authentication prompt when scholar is logged in but local credentials are missing',
+    (tester) async {
+      final semester = Semester('2026-2027秋冬');
+      final session = Session.empty()
+        ..id = 'COURSE_CALC_01'
+        ..name = '微积分（甲）Ⅰ'
+        ..teacher = '测试教师'
+        ..dayOfWeek = 2
+        ..time = [1, 2]
+        ..location = '紫金港东1A-201';
+      final course = Course.fromGrsSession(session);
+      semester.courses['COURSE_CALC_01'] = course;
+
+      final scholar = Scholar()
+        ..isLogan = true
+        ..username = null
+        ..password = null
+        ..semesters = [semester];
+      Get.put<Rx<Scholar>>(scholar.obs, tag: 'scholar');
+
+      final pastPeriod = Period(
+        uid: 'calc-past-1',
+        fromUid: 'COURSE_CALC_01',
+        type: PeriodType.classes,
+        summary: '微积分（甲）Ⅰ',
+        startTime: DateTime(2026, 12, 15, 8, 0),
+        endTime: DateTime(2026, 12, 15, 9, 35),
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          CourseDetailPage(
+            courseId: pastPeriod.fromUid,
+            period: pastPeriod,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('智云课堂需重新验证'), findsOneWidget);
+      expect(find.text('重新登录统一身份认证'), findsOneWidget);
+    },
+  );
 }
