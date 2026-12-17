@@ -8,6 +8,7 @@ import 'package:celechron/design/tokens/ael_tokens.dart';
 import 'package:celechron/http/zjuServices/courses.dart';
 import 'package:celechron/http/zjuServices/network_defense.dart';
 import 'package:celechron/model/course.dart';
+import 'package:celechron/model/period.dart';
 import 'package:celechron/model/option.dart';
 import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/services/ohos_native_service.dart';
@@ -44,6 +45,7 @@ class _ManagedCoursewareEntry {
 /// - 底部固定操作栏：自定义保存目录、批量下载进度与停止控制、「仅下载 / 分享」统一操作按钮
 class CoursewareBatchPage extends StatefulWidget {
   final Course course;
+  final Period? period;
   final String? semesterName;
   final String? preferredHalfTag;
 
@@ -53,6 +55,7 @@ class CoursewareBatchPage extends StatefulWidget {
   const CoursewareBatchPage({
     super.key,
     required this.course,
+    this.period,
     this.semesterName,
     this.preferredHalfTag,
     this.itemsLoader,
@@ -150,7 +153,8 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
     ];
     if (widget.itemsLoader == null) {
       try {
-        final defaultDir = await FileDownloadShareHelper.resolveDefaultSaveDir();
+        final defaultDir =
+            await FileDownloadShareHelper.resolveDefaultSaveDir();
         if (defaultDir.isNotEmpty &&
             !defaultDir.startsWith('content://') &&
             !defaultDir.startsWith('file://') &&
@@ -224,14 +228,13 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
         );
         list.addAll(tronItems);
 
-        final zhiyunCid = ZhiyunService.getKnownCourseId(
-          widget.course.name,
-          courseCode: widget.course.id,
-          teacher: widget.course.teacher,
+        final match = await ZhiyunService.resolveHomeSession(
           course: widget.course,
+          period: widget.period,
           semesterName: widget.semesterName,
           preferredHalfTag: widget.preferredHalfTag,
         );
+        final zhiyunCid = match?['course_id']?.toString();
         if (zhiyunCid != null && zhiyunCid.isNotEmpty) {
           final zyFiles = await ZhiyunService.fetchZhiyunCourseware(zhiyunCid);
           for (final f in zyFiles) {

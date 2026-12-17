@@ -17,7 +17,12 @@ import 'package:celechron/page/scholar/curriculum_plan/curriculum_plan_page.dart
 class CourseSchedulePage extends StatelessWidget {
   late final CourseScheduleController _courseScheduleController;
 
-  CourseSchedulePage(String name, bool first, {super.key}) {
+  CourseSchedulePage(
+    String name,
+    bool first, {
+    RxnString? selectedName,
+    super.key,
+  }) {
     bool initialHideCourseInfomation = false;
     try {
       initialHideCourseInfomation =
@@ -29,6 +34,7 @@ class CourseSchedulePage extends StatelessWidget {
     _courseScheduleController = Get.put(
       CourseScheduleController(
         initialName: name,
+        selectedName: selectedName,
         initialFirstOrSecondSemester: first,
         initialHideCourseInfomation: initialHideCourseInfomation,
       ),
@@ -56,13 +62,13 @@ class CourseSchedulePage extends StatelessWidget {
                         label:
                             '${semester.name.substring(2, 5)}${semester.name.substring(7, 11)}',
                         tone:
-                            _courseScheduleController.semesterIndex.value ==
-                                index
+                            _courseScheduleController.semester.name ==
+                                semester.name
                             ? AelChipTone.primary
                             : AelChipTone.neutral,
                         onTap: () {
-                          _courseScheduleController.semesterIndex.value = index;
-                          _courseScheduleController.semesterIndex.refresh();
+                          _courseScheduleController.selectedName.value =
+                              semester.name;
                         },
                       ),
                     ),
@@ -268,6 +274,7 @@ class CourseSchedulePage extends StatelessWidget {
                               sessionsByDayOfWeek,
                               i,
                               constraints,
+                              semesterName: semName,
                               preferredHalfTag: preferredHalfTag,
                             ),
                           ],
@@ -301,6 +308,7 @@ class CourseSchedulePage extends StatelessWidget {
                             sessionsByDayOfWeek,
                             7,
                             constraints,
+                            semesterName: semName,
                             preferredHalfTag: preferredHalfTag,
                           ),
                         ],
@@ -320,6 +328,7 @@ class CourseSchedulePage extends StatelessWidget {
     List<List<Session>> sessionsByDayOfWeek,
     int day,
     BoxConstraints constraints, {
+    required String semesterName,
     String? preferredHalfTag,
   }) {
     List<Tuple<int, int>> period = [];
@@ -348,7 +357,7 @@ class CourseSchedulePage extends StatelessWidget {
         if (!(period[i].item2 < sl || sr < period[i].item1)) {
           bool added = false;
           for (var t in sessionList[i]) {
-            if (t.id == s.id) {
+            if (t.id == s.id && t.name == s.name) {
               added = true;
               Set<int> timeSet = Set.from(t.time);
               timeSet.addAll(s.time);
@@ -380,6 +389,7 @@ class CourseSchedulePage extends StatelessWidget {
                 sessionList: sessionList[i],
                 hideInfomation:
                     _courseScheduleController.hideCourseInfomation.value,
+                semesterName: semesterName,
                 preferredHalfTag: preferredHalfTag,
               ),
             ),
@@ -433,7 +443,7 @@ class CourseSchedulePage extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Column(
                   children: [
-                    _semesterPicker(context),
+                    Obx(() => _semesterPicker(context)),
                     const SizedBox(height: 8),
                     // Container(
                     //   padding: const EdgeInsets.only(left: 16, right: 16),

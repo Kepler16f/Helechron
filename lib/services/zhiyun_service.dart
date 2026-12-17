@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -1122,6 +1123,7 @@ class ZhiyunService {
     if (rawStr.isEmpty) return null;
     final numVal = int.tryParse(rawStr);
     if (numVal != null) {
+      if (numVal > 8640000000000000) return null;
       if (numVal <= 0) return null;
       if (numVal > 100000000000) {
         return DateTime.fromMillisecondsSinceEpoch(numVal);
@@ -1131,6 +1133,7 @@ class ZhiyunService {
     }
     final doubleVal = double.tryParse(rawStr);
     if (doubleVal != null) {
+      if (!doubleVal.isFinite || doubleVal > 8640000000000000) return null;
       final asInt = doubleVal.toInt();
       if (asInt <= 0) return null;
       return asInt > 100000000000
@@ -1292,8 +1295,8 @@ class ZhiyunService {
 
   /// 判断该课程是否属于非录播课程（例如身体素质课、体育课、体测等显然不可能有智云回放的课程）
   static bool isRecordableCourse(String courseName, {String? courseCode}) {
-    // 1. 若本地已知/已绑定 courseId，或智云已同步存在该课程，则必定为可录播课程，绝不拦截
-    if (getKnownCourseId(courseName, courseCode: courseCode) != null) {
+    // 不在渲染阶段读取或写入自动匹配的课程 ID。
+    if (_manualCourseId(courseName, courseCode: courseCode) != null) {
       return true;
     }
 
@@ -1909,13 +1912,13 @@ class ZhiyunService {
     }
   }
 
-  static bool _isManuallyPinned(
+  static String? _manualCourseId(
     String courseName, {
     String? courseCode,
     ZhiyunSemesterHint? hint,
   }) {
     final box = _getHiveBox();
-    if (box == null) return false;
+    if (box == null) return null;
     final cleaned = cleanCourseName(courseName);
     final normalized = normalizeCourseName(courseName);
     final core = extractCoreCourseName(courseName);
@@ -1928,10 +1931,11 @@ class ZhiyunService {
       courseCode: courseCode,
       scopeKey: hint?.scopeKey,
     );
-    return keys.any((k) {
-      final v = box.get('zhiyun_manual_cid_$k');
-      return v != null && v.toString().isNotEmpty;
-    });
+    for (final key in keys) {
+      final id = box.get('zhiyun_manual_cid_$key')?.toString().trim();
+      if (id != null && id.isNotEmpty) return id;
+    }
+    return null;
   }
 
   static void _ensureCacheSchemaUpgraded() {
@@ -4070,7 +4074,7 @@ class ZhiyunService {
           courseId: courseId,
           subId: subId,
           preferLive: isInLiveWindow,
-        );
+        ).timeout(const Duration(seconds: 6), onTimeout: () => const []);
         final refreshedLiveItem = _liveSubItemCache[cacheKey];
         if (streams.any((s) => !s.isLive) && !isInLiveWindow) {
           hasReplay = true;
@@ -4128,459 +4132,434 @@ class ZhiyunService {
     );
   }
 
-  /// 解析指定课程/节次的回放或直播信息。若为体育/素质课等非录播课程，返回 null（自动隐藏入口）
+  // 首页日课表的时间可能只在 list 的分组键上。不能把该键当成课程 ID，
+  // 也不能把只有日期（零点）的月分组当成具体的上课时间。
+  static List<Map<String, dynamic>> homeScheduleItems(dynamic response) {
+    final result = <Map<String, dynamic>>[];
+    void visit(dynamic node, [dynamic slot, dynamic end]) {
+      if (node is List) {
+        for (final child in node) {
+          visit(child, slot, end);
+        }
+        return;
+      }
+      if (node is! Map) return;
+      if (isCourseOffShelfMeta(node)) return;
+      final children = node['course'] ?? node['courses'];
+      if (children != null) {
+        visit(children, _rawStartAt(node) ?? slot, _rawEndAt(node) ?? end);
+        return;
+      }
+      if (node['course_id'] != null ||
+          node['courseId'] != null ||
+          node['id'] != null) {
+        final cid = (node['course_id'] ?? node['courseId'] ?? node['id'])
+            ?.toString()
+            .trim();
+        if (cid == null || cid.isEmpty || cid == '0' || cid == 'null') return;
+        final row = _normalizeCatalogueItem(node, knownCourseId: cid);
+        row['course_id'] = cid;
+        row['course_title'] =
+            node['course_title'] ?? node['course_name'] ?? node['title'] ?? '';
+        row['teacher'] =
+            node['teacher'] ??
+            node['realname'] ??
+            node['lecturer_name'] ??
+            node['teacher_name'] ??
+            '';
+        final start =
+            parseZhiyunTimestamp(_rawStartAt(row)) ??
+            parseZhiyunTimestamp(slot)?.toLocal();
+        final finish = parseZhiyunTimestamp(_rawEndAt(row) ?? end);
+        if (start != null && (start.hour != 0 || start.minute != 0)) {
+          row['start_at'] = start.millisecondsSinceEpoch;
+        }
+        if (finish != null) row['end_at'] = finish.millisecondsSinceEpoch;
+        result.add(row);
+        return;
+      }
+      for (final entry in node.entries) {
+        final key = entry.key.toString();
+        final isSlot = RegExp(r'^\d{10}(?:\d{3})?$').hasMatch(key);
+        visit(entry.value, isSlot ? key : slot, end);
+      }
+    }
+
+    if (response is Map) {
+      final data = response['data'] ?? response['params'];
+      visit(response['list'] ?? (data is Map ? data['list'] ?? data : data));
+    } else {
+      visit(response);
+    }
+    return result;
+  }
+
+  static int? _startDeltaInSlot(Map<String, dynamic> item, Period period) {
+    final start = period.startTime;
+    final duration = period.endTime.difference(start).inSeconds;
+    if (duration <= 0 || period.type != PeriodType.classes) return null;
+    final begin = _extractLessonDateFromItem(item)?.toLocal();
+    if (begin == null ||
+        !_sameDay(begin, start) ||
+        (begin.hour == 0 && begin.minute == 0)) {
+      return null;
+    }
+    final end = parseZhiyunTimestamp(_rawEndAt(item))?.toLocal();
+    final delta = begin.difference(start).inSeconds.abs();
+    if (end != null) {
+      if (!end.isAfter(begin) ||
+          !end.isAfter(start) ||
+          !begin.isBefore(period.endTime)) {
+        return null;
+      }
+      final overlap = (end.isBefore(period.endTime) ? end : period.endTime)
+          .difference(begin.isAfter(start) ? begin : start)
+          .inSeconds;
+      // 智云可把教务的一次连堂拆成多条，或把两节合成一条。
+      final length = end.difference(begin).inSeconds;
+      if (length > 6 * 3600 ||
+          overlap * 2 < (duration < length ? duration : length)) {
+        return null;
+      }
+    } else if (delta > 15 * 60) {
+      return null;
+    }
+
+    return delta;
+  }
+
+  /// 先限定同日、同时间段，课名和教师只用于消歧。并列时不按返回顺序猜。
+  static Map<String, dynamic>? matchHomeSession({
+    required Course course,
+    required Period period,
+    required Iterable<Map<String, dynamic>> sessions,
+  }) {
+    final teachers = <String>{
+      if (course.teacher != null) course.teacher!.trim(),
+      for (final s in course.sessions) s.teacher.trim(),
+    }..remove('');
+    Map<String, dynamic>? best;
+    int? bestScore;
+    bool ambiguous = false;
+    for (final item in sessions) {
+      final cid = item['course_id']?.toString().trim() ?? '';
+      if (cid.isEmpty || cid == '0' || isCourseOffShelfMeta(item)) continue;
+      final delta = _startDeltaInSlot(item, period);
+      if (delta == null) continue;
+
+      final title = (item['course_title'] ?? item['title'] ?? '').toString();
+      final teacher = (item['teacher'] ?? item['lecturer_name'] ?? '')
+          .toString()
+          .trim();
+      final sameName =
+          title.isNotEmpty && matchesCourseName(course.name, title);
+      final sameTeacher =
+          teacher.isNotEmpty &&
+          teachers.any((t) => teacher.contains(t) || t.contains(teacher));
+      // 同一节课允许几分钟的开播偏移；别让同名的下一节压过准时开始的课。
+      final score =
+          (delta <= 15 * 60 ? 4 : 0) +
+          (sameName ? 2 : 0) +
+          (sameTeacher ? 1 : 0);
+      if (bestScore == null || score > bestScore) {
+        best = item;
+        bestScore = score;
+        ambiguous = false;
+      } else if (score == bestScore &&
+          (best?['course_id'].toString() != cid ||
+              best?['sub_id']?.toString() != item['sub_id']?.toString())) {
+        ambiguous = true;
+      }
+    }
+    if (ambiguous) {
+      _logZhiyun('homeMatch', '同一时段存在多个无法区分的课节');
+    }
+    return ambiguous ? null : best;
+  }
+
+  static List<Period> coursePeriods(
+    Course course, {
+    String? semesterName,
+    String? preferredHalfTag,
+  }) {
+    if (!Get.isRegistered<Rx<Scholar>>(tag: 'scholar')) return [];
+    final scholar = Get.find<Rx<Scholar>>(tag: 'scholar').value;
+    final periods = <Period>[];
+    final half = _normalizeHalfTag(preferredHalfTag);
+    for (final sem in scholar.semesters) {
+      if (semesterName != null
+          ? sem.name != semesterName
+          : !sem.courses.values.contains(course)) {
+        continue;
+      }
+      for (final p in sem.periods) {
+        if (p.type != PeriodType.classes ||
+            p.summary.trim() != course.name.trim()) {
+          continue;
+        }
+        if (half != null &&
+            sem.isFirstHalfDate(p.startTime) !=
+                (half == 'autumn' || half == 'spring')) {
+          continue;
+        }
+        periods.add(p);
+      }
+    }
+    return periods..sort((a, b) => b.startTime.compareTo(a.startTime));
+  }
+
+  static bool _sameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  static List<Uri> _dayUris(DateTime day) {
+    final key = day.toIso8601String().split('T').first;
+    final short = '${day.year}-${day.month}-${day.day}';
+    Uri uri(String base, String query) => Uri.parse(
+      '$base/courseapi/v2/course-live/get-my-course-day?$query&tenant_code=$_kTenantCode',
+    );
+    return [
+      uri(_kZhiyunApiBaseUrl, 'day=$key'),
+      if (key != short) uri(_kZhiyunApiBaseUrl, 'day=$short'),
+      uri(_kZhiyunBaseUrl, 'day=$key'),
+      uri(_kZhiyunApiBaseUrl, 'date=$key'),
+    ];
+  }
+
+  static Future<List<Map<String, dynamic>>?> _loadHomeDay(DateTime date) async {
+    final client = createHttpClient(timeout: const Duration(seconds: 5));
+    try {
+      var token = getCachedZhiyunToken() ?? await ensureValidToken();
+      var refreshed = false;
+      final uris = _dayUris(date);
+      for (var i = 0; i < uris.length; i++) {
+        final uri = uris[i];
+        if (token == null || token.isEmpty) break;
+        try {
+          Future<HttpClientResponse> request() async {
+            final req = await client.getUrl(uri);
+            req.followRedirects = false;
+            _applyZhiyunApiHeaders(req, token);
+            return req.close();
+          }
+
+          final resp = await request().timeout(const Duration(seconds: 5));
+          _syncServerClockFromResponse(resp);
+          final body = await resp
+              .transform(utf8.decoder)
+              .join()
+              .timeout(const Duration(seconds: 5));
+          if (_isAuthErrorResponse(resp.statusCode, body)) {
+            if (refreshed) break;
+            refreshed = true;
+            token = await ensureValidToken(forceRefresh: true);
+            i--; // 新凭据先重试同一日期格式。
+            continue;
+          }
+          if (resp.statusCode != 200) continue;
+          final decoded = jsonDecode(body);
+          final items = homeScheduleItems(decoded);
+          if (items.any((row) => _extractLessonDateFromItem(row) != null)) {
+            return items;
+          }
+          if (decoded is Map &&
+              decoded['code']?.toString() == '0' &&
+              (decoded['list'] is List || decoded['list'] is Map) &&
+              decoded['list'].isEmpty == true) {
+            return [];
+          }
+        } catch (_) {
+          continue;
+        }
+      }
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// 仅使用个人主页的实际排课。旧的自动 ID、全站同名搜索及预制课列表
+  /// 都不参与决策；course_id/sub_id 是排课命中后才取用的跳转参数。
+  static Future<Map<String, dynamic>?> resolveHomeSession({
+    required Course course,
+    Period? period,
+    DateTime? lessonDate,
+    String? semesterName,
+    String? preferredHalfTag,
+    Future<List<Map<String, dynamic>>?> Function(DateTime)? loadDay,
+  }) async {
+    if (Get.isRegistered<Rx<Scholar>>(tag: 'scholar')) {
+      await ensureAccountScope(
+        Get.find<Rx<Scholar>>(tag: 'scholar').value.username,
+      );
+    }
+    _ensureCacheSchemaUpgraded();
+    if (isExplicitlyUnbound(course.name, courseCode: course.id)) return null;
+    final manual = _manualCourseId(
+      course.name,
+      courseCode: course.id,
+      hint: inferSemesterHint(
+        course: course,
+        semesterName: semesterName,
+        preferredHalfTag: preferredHalfTag,
+        targetDate: period?.startTime ?? lessonDate,
+      ),
+    );
+    if (manual != null) return {'course_id': manual};
+    final cutoff = DateTime.now().add(const Duration(minutes: 20));
+    if (period != null && period.startTime.isAfter(cutoff)) return null;
+    final periods = period != null
+        ? [period]
+        : coursePeriods(
+                course,
+                semesterName: semesterName,
+                preferredHalfTag: preferredHalfTag,
+              )
+              .where(
+                (p) =>
+                    !p.startTime.isAfter(cutoff) &&
+                    (lessonDate == null || _sameDay(p.startTime, lessonDate)),
+              )
+              .toList();
+    if (periods.isEmpty) {
+      _logZhiyun('homeMatch', '所选学期无已开始的本地课次');
+      return null;
+    }
+    final target = periods.first;
+    // null 表示请求失败，空列表表示主页确认当天没有排课。
+    List<Map<String, dynamic>>? day;
+    try {
+      day = await (loadDay ?? _loadHomeDay)(
+        target.startTime,
+      ).timeout(const Duration(seconds: 12));
+    } on TimeoutException {
+      _logZhiyun('homeMatch', '主页日课表超时，尝试已同步排课');
+    } on IOException catch (error) {
+      _logZhiyun('homeMatch', '主页日课表请求失败：${error.runtimeType}');
+    }
+    List<Map<String, dynamic>>? cached;
+    for (final p in periods) {
+      final sameDay = _sameDay(p.startTime, target.startTime);
+      final rows = sameDay && day != null
+          ? day
+          : (cached ??= getMySyncedSessions());
+      final match = matchHomeSession(course: course, period: p, sessions: rows);
+      if (match != null) {
+        _logZhiyun(
+          'homeMatch',
+          '按上课时间命中${sameDay && day != null ? "主页日课表" : "同步排课"}，候选记录 ${rows.length} 条',
+        );
+        return match;
+      }
+    }
+    _logZhiyun(
+      'homeMatch',
+      '未找到唯一排课：本地课次 ${periods.length}，日课表 ${day?.length ?? "不可用"}，同步排课 ${cached?.length ?? 0}',
+    );
+    return null;
+  }
+
+  /// 解析指定课程/节次的回放或直播信息。
   static Future<ZhiyunReplayInfo?> getLessonReplay({
     required Course course,
     Period? period,
     DateTime? lessonDate,
     String? semesterName,
     String? preferredHalfTag,
+    Future<List<Map<String, dynamic>>?> Function(DateTime)? loadDay,
   }) async {
     // 1. 若为体育、身体素质、实践等非录播课程，坚决不展示回放入口（自动隐藏）
     if (!isRecordableCourse(course.name, courseCode: course.id)) {
       return null;
     }
 
-    // 确定目标节次日期
-    final targetDate = period?.startTime ?? lessonDate;
-
-    // 自动升级/清理跨版本的旧版智云污染缓存（仅执行一次，保留手动绑定与解绑记录）
-    _ensureCacheSchemaUpgraded();
-    final hint = inferSemesterHint(
+    final row = await resolveHomeSession(
       course: course,
-      courseCode: course.id,
-      courseName: course.name,
+      period: period,
+      lessonDate: lessonDate,
       semesterName: semesterName,
       preferredHalfTag: preferredHalfTag,
-      targetDate: targetDate,
+      loadDay: loadDay,
     );
-
-    // 若用户显式解绑过该课程，不进行静默自动同步或在线匹配，保持未绑定状态
-    if (isExplicitlyUnbound(course.name, courseCode: course.id)) {
-      return ZhiyunReplayInfo(
-        courseId: null,
-        subId: null,
-        courseName: course.name,
-        lessonTitle: '${course.name} 智云课堂',
-        lessonDate: targetDate,
-        hasReplay: false,
-        isLive: false,
-        isLessonSpecific: false,
-        livingroomUrl: buildSearchContentUrl(course.name),
-      );
-    }
-
-    // 收集所有候选教师（秋冬/春夏不同学期教学班可能分配不同教师）
-    final candidateTeachers = <String>{};
-    if (course.teacher != null && course.teacher!.trim().isNotEmpty) {
-      candidateTeachers.add(course.teacher!.trim());
-    }
-    for (final s in course.sessions) {
-      if (s.teacher.trim().isNotEmpty) {
-        candidateTeachers.add(s.teacher.trim());
-      }
-    }
-
-    // 自动检查同步时效：若尚未同步或缓存已超过 12 小时（跨学期过渡期），自动触发后台更新
-    final box = _getHiveBox();
-    final lastSyncStr = box?.get('zhiyun_my_courses_time')?.toString();
-    final lastSync = lastSyncStr != null
-        ? DateTime.tryParse(lastSyncStr)
-        : null;
-    final isStale =
-        lastSync == null ||
-        DateTime.now().difference(lastSync) > const Duration(hours: 12);
-    if (getMySyncedCourses().isEmpty || isStale) {
-      await syncFromMyCourses();
-    }
-
-    final now = DateTime.now();
-    final bool isTargetToday =
-        targetDate != null &&
-        targetDate.year == now.year &&
-        targetDate.month == now.month &&
-        targetDate.day == now.day;
-    final bool isTargetInLiveWindow =
-        isTargetToday &&
-        (period == null ||
-            (now.isAfter(
-                  period.startTime.subtract(const Duration(minutes: 20)),
-                ) &&
-                now.isBefore(period.endTime.add(const Duration(minutes: 30)))));
-
-    // 2. 优先策略：从用户专属“我的排课节次”中动态精准查找目标日期的直播/回放节次
-    if (targetDate != null) {
-      final dateKey =
-          '${targetDate.year}-${targetDate.month.toString().padLeft(2, '0')}-${targetDate.day.toString().padLeft(2, '0')}';
-      final shortDateKey = '${targetDate.month}月${targetDate.day}日';
-
-      final matchingTodaySessions = getMySyncedSessions().where((s) {
-        if (s['date'] != dateKey) return false;
-        final t = s['course_title']?.toString() ?? s['title']?.toString() ?? '';
-        return matchesCourseName(course.name, t);
-      }).toList();
-
-      if (matchingTodaySessions.isNotEmpty) {
-        Map<String, dynamic>? bestSession;
-        if (period != null) {
-          // 优先匹配当前正在直播的节次
-          for (final s in matchingTodaySessions) {
-            if (checkIsLive(item: s, targetDate: targetDate, period: period)) {
-              bestSession = s;
-              break;
-            }
-          }
-          // 其次匹配上课时间最接近的节次
-          if (bestSession == null) {
-            int minDiff = 1 << 62;
-            for (final s in matchingTodaySessions) {
-              final sDt = parseZhiyunTimestamp(s['start_at']);
-              if (sDt != null) {
-                final diff = (sDt.difference(
-                  period.startTime,
-                )).abs().inMilliseconds;
-                if (diff < minDiff) {
-                  minDiff = diff;
-                  bestSession = s;
-                }
-              }
-            }
-          }
-        }
-        bestSession ??= matchingTodaySessions.first;
-
-        final sCid = bestSession['course_id']?.toString();
-        var sSubId = bestSession['sub_id']?.toString();
-        if (sSubId == sCid) {
-          sSubId = null;
-        }
-        if (sCid != null &&
-            sCid.isNotEmpty &&
-            !isCourseOffShelfMeta(_courseDetailMetaCache[sCid])) {
-          if ((sSubId == null || sSubId.isEmpty) && isTargetToday) {
-            sSubId = await fetchActiveSubIdForDate(
-              sCid,
-              targetDate,
-              period: period,
-              bypassCache: isTargetInLiveWindow,
-            );
-          }
-          if (sSubId != null && sSubId.isNotEmpty && sSubId != sCid) {
-            final verified = await _resolveVerifiedLessonReplayInfo(
-              courseId: sCid,
-              subId: sSubId,
-              courseName: course.name,
-              matchedItem: bestSession,
-              shortDateKey: shortDateKey,
-              targetDate: targetDate,
-              period: period,
-            );
-            if (verified.isLive || verified.hasReplay) {
-              return verified;
-            }
-          }
-        }
-      }
-    }
-
-    // 3. 解析 course_id（结合课程学年、所在学期与秋/冬/春/夏半学期智能分流）
-    var courseId = getKnownCourseId(
-      course.name,
-      courseCode: course.id,
-      teacher: course.teacher,
-      candidateTeachers: candidateTeachers.toList(),
-      course: course,
-      semesterName: semesterName,
-      preferredHalfTag: preferredHalfTag,
-      targetDate: targetDate,
-    );
-
-    // 如果未找到，尝试强制同步
-    if (courseId == null) {
-      final synced = await syncFromMyCourses();
-      if (synced > 0) {
-        courseId = getKnownCourseId(
-          course.name,
-          courseCode: course.id,
-          teacher: course.teacher,
-          candidateTeachers: candidateTeachers.toList(),
-          course: course,
-          semesterName: semesterName,
-          preferredHalfTag: preferredHalfTag,
-          targetDate: targetDate,
-        );
-      }
-    }
-
-    // 若依然未找到，尝试直接通过智云搜索接口在线精准检索（校验下架状态与学年半学期）
-    courseId ??= await searchCourseOnline(
-      courseName: course.name,
-      teacher: course.teacher,
-      course: course,
-      courseCode: course.id,
-      semesterName: semesterName,
-      preferredHalfTag: preferredHalfTag,
-      targetDate: targetDate,
-    );
-
-    // 4. 如果成功匹配到 course_id
-    if (courseId != null) {
-      // 尝试拉取智云课程目录（若正处于当日直播窗口，强制刷新以获取刚生成的直播 sub_id 与状态）
-      var catalogue = await fetchCourseCatalogue(
-        courseId,
-        forceRefresh: isTargetInLiveWindow,
-      );
-      var detailMeta = _courseDetailMetaCache[courseId];
-
-      // 校验是否属于已下架课程或与目标学年/半学期（秋/冬/春/夏）冲突
-      // 绝不使用“>45天”一刀切判定失效，确保跨学期仍可正常观看上一学期/前半学期回放
-      final isPinnedManually = _isManuallyPinned(
-        course.name,
-        courseCode: course.id,
-        hint: hint,
-      );
-      final isInvalidOrMismatched =
-          !isPinnedManually &&
-          (isCourseOffShelfMeta(detailMeta) ||
-              isCatalogueMismatchedWithHint(catalogue, hint, meta: detailMeta));
-
-      if (isInvalidOrMismatched) {
-        final cleaned = cleanCourseName(course.name);
-        final staleKeys = _buildScopedCidKeys(
-          cleaned: cleaned,
+    final courseId = row?['course_id']?.toString();
+    if (courseId != null && courseId.isNotEmpty) {
+      final target = period?.startTime ?? lessonDate;
+      final now = DateTime.now();
+      final liveWindow =
+          period != null &&
+          !now.isBefore(
+            period.startTime.subtract(const Duration(minutes: 20)),
+          ) &&
+          !now.isAfter(period.endTime.add(const Duration(minutes: 30)));
+      var subId = row?['sub_id']?.toString();
+      if (subId == courseId || subId == '' || subId == '0') subId = null;
+      // 日程本身足以直达课节，不等待全量课程同步或目录归档。
+      if (target != null && subId != null) {
+        return _resolveVerifiedLessonReplayInfo(
+          courseId: courseId,
+          subId: subId,
           courseName: course.name,
-          normalized: normalizeCourseName(course.name),
-          core: extractCoreCourseName(course.name),
-          coreNormalized: normalizeCourseName(
-            extractCoreCourseName(course.name),
-          ),
-          courseCode: course.id,
-          scopeKey: hint.scopeKey,
+          matchedItem: row,
+          shortDateKey: '${target.month}月${target.day}日',
+          targetDate: target,
+          period: period,
         );
-        for (final k in staleKeys) {
-          _userCourseIds.remove(k);
-          box?.delete('zhiyun_cid_$k');
-        }
-
-        await syncFromMyCourses();
-        var refreshedId = getKnownCourseId(
-          course.name,
-          courseCode: course.id,
-          teacher: course.teacher,
-          candidateTeachers: candidateTeachers.toList(),
-          course: course,
-          semesterName: semesterName,
-          preferredHalfTag: preferredHalfTag,
-          targetDate: targetDate,
-        );
-        refreshedId ??= await searchCourseOnline(
-          courseName: course.name,
-          teacher: course.teacher,
-          course: course,
-          courseCode: course.id,
-          semesterName: semesterName,
-          preferredHalfTag: preferredHalfTag,
-          targetDate: targetDate,
-        );
-        if (refreshedId != null && refreshedId != courseId) {
-          courseId = refreshedId;
-          catalogue = await fetchCourseCatalogue(
-            courseId,
-            forceRefresh: isTargetInLiveWindow,
-          );
-          detailMeta = _courseDetailMetaCache[courseId];
-        } else if (isCourseOffShelfMeta(detailMeta)) {
-          courseId = null;
-        }
       }
-
-      if (courseId != null) {
-        String? periodMatchedSubId;
-        if (targetDate != null) {
-          final dateKey =
-              '${targetDate.year}-${targetDate.month.toString().padLeft(2, '0')}-${targetDate.day.toString().padLeft(2, '0')}';
-          final shortDateKey = '${targetDate.month}月${targetDate.day}日';
-
-          // 尝试从目录精准匹配具体节次（支持同一天多堂课智能区分）
-          final matchedItem = findBestMatchingCatalogueItem(
-            catalogue: catalogue,
-            targetDate: targetDate,
-            course: course,
-            period: period,
-          );
-
-          String? subId = matchedItem?['sub_id']?.toString();
-          if (subId == courseId) {
-            subId = null;
-          }
-
-          if (subId == null || subId.isEmpty) {
-            if (period != null) {
-              final h = period.startTime.hour;
-              final m = period.startTime.minute;
-              subId =
-                  _knownSubIds['${courseId}_${dateKey}_${h}_$m'] ??
-                  _knownSubIds['${courseId}_${dateKey}_$h'] ??
-                  _knownSubIds['${courseId}_$dateKey'];
-            } else {
-              subId = _knownSubIds['${courseId}_$dateKey'];
-            }
-            if (subId == courseId) {
-              subId = null;
-            }
-          }
-
-          if (subId == null || subId.isEmpty || isTargetInLiveWindow) {
-            final activeSubId = await fetchActiveSubIdForDate(
-              courseId,
-              targetDate,
-              period: period,
-              bypassCache: isTargetInLiveWindow,
-            );
-            if (activeSubId != null &&
-                activeSubId.isNotEmpty &&
-                activeSubId != courseId) {
-              subId ??= activeSubId;
-              if (isTargetInLiveWindow) {
-                subId = activeSubId;
-              }
-            }
-          }
-
-          if (subId != null && subId.isNotEmpty && subId != courseId) {
-            periodMatchedSubId = subId;
-            if (period != null) {
-              registerSubIdMapping(
-                courseId,
-                dateKey,
-                subId,
-                hour: period.startTime.hour,
-                minute: period.startTime.minute,
-              );
-            }
-            final verified = await _resolveVerifiedLessonReplayInfo(
-              courseId: courseId,
-              subId: subId,
-              courseName: course.name,
-              matchedItem: matchedItem,
-              shortDateKey: shortDateKey,
-              targetDate: targetDate,
-              period: period,
-            );
-            // 仅当本节课已确认为直播或录播就绪时提前返回；
-            // 否则继续回退到整门课级别的直播探测与历史回放（与“日程/课表”入口完全打通）。
-            if (verified.isLive || verified.hasReplay) {
-              return verified;
-            }
-          } else if (checkIsLive(
-            item: matchedItem,
-            targetDate: targetDate,
-            period: period,
-          )) {
-            // 当前时段正在直播，但未拿到特定 subId，直达整门课程房间
-            return ZhiyunReplayInfo(
-              courseId: courseId,
-              subId: null,
-              courseName: course.name,
-              lessonTitle: '$shortDateKey 课堂直播',
-              lessonDate: targetDate,
-              hasReplay: false,
-              isLive: true,
-              isLessonSpecific: true,
-              livingroomUrl: buildCourseLivingroomUrl(courseId),
-            );
-          }
-        }
-
-        // 如果节次未匹配上或无指定节次（从课表/课程列表直接打开详情页），检查整门课是否有正在直播的节次
-        bool courseHasLive = false;
-        String? liveSubId;
-        for (final item in catalogue) {
-          if (checkIsLive(item: item)) {
-            final sid = item['sub_id']?.toString();
-            courseHasLive = true;
-            if (sid != null && sid.isNotEmpty && sid != courseId) {
-              liveSubId = sid;
-            }
-            break;
-          }
-        }
-
-        // 当未传入具体 Period（如从课程列表/周课表进入），而今天该课程排有课节时，主动查询今日实时直播状态
-        if (!courseHasLive) {
-          final todayKey =
-              '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-          final hasClassToday =
-              course.sessions.any((s) => s.dayOfWeek == now.weekday) ||
-              getMySyncedSessions().any(
-                (s) => s['date'] == todayKey && s['course_id'] == courseId,
-              ) ||
-              findBestMatchingCatalogueItem(
-                    catalogue: catalogue,
-                    targetDate: now,
-                    course: course,
-                  ) !=
-                  null;
-          if (hasClassToday) {
-            final todayItem = findBestMatchingCatalogueItem(
-              catalogue: catalogue,
-              targetDate: now,
-              course: course,
-            );
-            var todaySub = todayItem?['sub_id']?.toString();
-            if (todaySub == courseId) todaySub = null;
-            final activeTodaySub = await fetchActiveSubIdForDate(
-              courseId,
-              now,
-              bypassCache: true,
-            );
-            if (activeTodaySub != null &&
-                activeTodaySub.isNotEmpty &&
-                activeTodaySub != courseId) {
-              todaySub = activeTodaySub;
-            }
-            if (todaySub != null && todaySub.isNotEmpty) {
-              final verifiedToday = await _resolveVerifiedLessonReplayInfo(
-                courseId: courseId,
-                subId: todaySub,
-                courseName: course.name,
-                matchedItem: todayItem,
-                shortDateKey: '${now.month}月${now.day}日',
-                targetDate: parseZhiyunTimestamp(_rawStartAt(todayItem)) ?? now,
-              );
-              if (verifiedToday.isLive) {
-                return verifiedToday;
-              }
-            }
-          }
-        }
-
-        // 检查整门课是否有任何已生成的回放
-        final courseHasAnyReplay = catalogue.any(
-          (item) => checkHasReplay(item: item),
-        );
-
-        final resolvedSubId =
-            liveSubId ?? (isTargetInLiveWindow ? periodMatchedSubId : null);
+      if (subId != null && checkIsLive(item: row)) {
         return ZhiyunReplayInfo(
           courseId: courseId,
-          subId: resolvedSubId,
+          subId: subId,
           courseName: course.name,
-          lessonTitle: courseHasLive
-              ? '${course.name} 课堂直播'
-              : '${course.name} 智云课程房间',
-          lessonDate: targetDate,
-          hasReplay: courseHasAnyReplay,
-          isLive: courseHasLive,
-          isLessonSpecific: false,
-          livingroomUrl: resolvedSubId != null
-              ? buildLivingroomUrl(courseId, resolvedSubId)
-              : buildCourseLivingroomUrl(courseId),
+          lessonTitle: '${course.name} 课堂直播',
+          isLive: true,
+          hasReplay: false,
+          isLessonSpecific: true,
+          livingroomUrl: buildLivingroomUrl(courseId, subId),
         );
       }
+      final catalogue = await fetchCourseCatalogue(
+        courseId,
+        forceRefresh: liveWindow,
+      ).timeout(const Duration(seconds: 8), onTimeout: () => const []);
+      if (period != null) {
+        // 只在已选定的课程内按同一时间窗补课节，不拿同日其他节次兜底。
+        final lesson = matchHomeSession(
+          course: course,
+          period: period,
+          sessions: catalogue.map((item) => {...item, 'course_id': courseId}),
+        );
+        final sid = lesson?['sub_id']?.toString();
+        if (sid != null && sid.isNotEmpty && sid != courseId && sid != '0') {
+          return _resolveVerifiedLessonReplayInfo(
+            courseId: courseId,
+            subId: sid,
+            courseName: course.name,
+            matchedItem: lesson,
+            shortDateKey: '${period.startTime.month}月${period.startTime.day}日',
+            targetDate: period.startTime,
+            period: period,
+          );
+        }
+      }
+      final live = period == null
+          ? catalogue.firstWhereOrNull((item) => checkIsLive(item: item))
+          : null;
+      final liveSubId = live?['sub_id']?.toString();
+      return ZhiyunReplayInfo(
+        courseId: courseId,
+        subId: liveSubId,
+        courseName: course.name,
+        lessonTitle: '${course.name} 智云课程房间',
+        lessonDate: target,
+        hasReplay:
+            catalogue.any((item) => checkHasReplay(item: item)) ||
+            checkHasReplay(item: row),
+        isLive: live != null || checkIsLive(item: row, period: period),
+        isLessonSpecific: false,
+        livingroomUrl: buildCourseLivingroomUrl(courseId, subId: liveSubId),
+      );
     }
 
-    // 5. 未找到智云课程：返回智云搜索与手动绑定入口
+    final targetDate = period?.startTime ?? lessonDate;
     return ZhiyunReplayInfo(
       courseId: null,
       subId: null,
@@ -4607,9 +4586,7 @@ class ZhiyunService {
       String? cached;
       if (period != null) {
         cached =
-            _knownSubIds['${courseId}_${dateKey}_${period.startTime.hour}_${period.startTime.minute}'] ??
-            _knownSubIds['${courseId}_${dateKey}_${period.startTime.hour}'] ??
-            _knownSubIds['${courseId}_$dateKey'];
+            _knownSubIds['${courseId}_${dateKey}_${period.startTime.hour}_${period.startTime.minute}'];
       } else {
         cached = _knownSubIds['${courseId}_$dateKey'];
       }
@@ -4623,23 +4600,8 @@ class ZhiyunService {
       var token = await ensureValidToken();
       final candidateItems = <Map<String, dynamic>>[];
 
-      final dateUnpadded =
-          '${targetDate.year}-${targetDate.month}-${targetDate.day}';
-      // 智云前端 getDayCourse 标准参数为 day=YYYY-MM-DD（兼容旧版 date= 与 schedule 列表）
       final uris = <Uri>[
-        Uri.parse(
-          '$_kZhiyunApiBaseUrl/courseapi/v2/course-live/get-my-course-day?day=$dateKey&tenant_code=$_kTenantCode',
-        ),
-        if (dateUnpadded != dateKey)
-          Uri.parse(
-            '$_kZhiyunApiBaseUrl/courseapi/v2/course-live/get-my-course-day?day=$dateUnpadded&tenant_code=$_kTenantCode',
-          ),
-        Uri.parse(
-          '$_kZhiyunBaseUrl/courseapi/v2/course-live/get-my-course-day?day=$dateKey&tenant_code=$_kTenantCode',
-        ),
-        Uri.parse(
-          '$_kZhiyunApiBaseUrl/courseapi/v2/course-live/get-my-course-day?date=$dateKey&tenant_code=$_kTenantCode',
-        ),
+        ..._dayUris(targetDate),
         Uri.parse(
           '$_kZhiyunApiBaseUrl/courseapi/v2/schedule/search-live-course-list?course_id=$courseId&show_all=1&show_delete=1&with_sub_duration=1&start_at_asc=1',
         ),
@@ -4705,7 +4667,13 @@ class ZhiyunService {
             }
           }
           if (decoded == null) continue;
-          for (final item in _extractSubItemsFromResponse(decoded)) {
+          final rows = uri.path.endsWith('/get-my-course-day')
+              ? homeScheduleItems(decoded)
+              : _extractSubItemsFromResponse(decoded);
+          for (final item in rows) {
+            if (period != null && _startDeltaInSlot(item, period) == null) {
+              continue;
+            }
             final itemCid = item['course_id']?.toString() ?? '';
             if (itemCid.isEmpty || itemCid == courseId) {
               final sid = item['sub_id']?.toString() ?? '';
@@ -4755,6 +4723,7 @@ class ZhiyunService {
     } finally {
       client.close(force: true);
     }
+    if (period != null) return null;
     final fallbackCached = _knownSubIds['${courseId}_$dateKey'];
     if (fallbackCached != null && fallbackCached != courseId) {
       return fallbackCached;
@@ -4950,127 +4919,87 @@ class ZhiyunService {
           if (json == null) continue;
 
           try {
-            final rawList =
-                json['list'] ??
-                (json['data'] is Map ? json['data']['list'] : null);
-            Iterable? dayItems;
-            if (rawList is List) {
-              dayItems = rawList;
-            } else if (rawList is Map) {
-              dayItems = rawList.values;
-            }
-            if (dayItems == null) continue;
-
+            final rows = homeScheduleItems(json);
+            if (rows.isEmpty) continue;
             final normMonth = _normalizeYearMonth(m);
-            for (final dayItem in dayItems) {
-              if (dayItem is! Map) continue;
-              final rawCourses = dayItem['course'] ?? dayItem['courses'];
-              Iterable? coursesList;
-              if (rawCourses is List) {
-                coursesList = rawCourses;
-              } else if (rawCourses is Map) {
-                coursesList = rawCourses.values;
+            for (final c in rows) {
+              final cid = c['course_id'] as String;
+              final title = c['course_title'].toString();
+              // 严禁把课程级 id 误当作课节 sub_id，否则会污染今日直播 sub_id 缓存
+              var subId = c['sub_id']?.toString();
+              if (subId == cid) {
+                subId = null;
               }
-              if (coursesList == null) continue;
+              final startAt = _extractLessonDateFromItem(
+                c,
+              )?.millisecondsSinceEpoch;
+              final endAt = parseZhiyunTimestamp(
+                _rawEndAt(c),
+              )?.millisecondsSinceEpoch;
+              final teacher = c['teacher']?.toString();
+              final termName = (c['term_name'] ?? c['semester_name'] ?? '')
+                  .toString();
 
-              for (final c in coursesList) {
-                if (c is! Map) continue;
-                if (isCourseOffShelfMeta(c)) continue;
-
-                final cid = c['course_id']?.toString() ?? c['id']?.toString();
-                final normC = _normalizeCatalogueItem(c, knownCourseId: cid);
-                final title =
-                    c['title']?.toString() ?? c['course_title']?.toString();
-                // 严禁把课程级 id 误当作课节 sub_id，否则会污染今日直播 sub_id 缓存
-                var subId = normC['sub_id']?.toString();
-                if (subId == cid) {
-                  subId = null;
-                }
-                final startAt = int.tryParse(
-                  _rawStartAt(normC)?.toString() ?? '',
+              if (title.trim().isNotEmpty) {
+                final existing = foundCoursesMap.putIfAbsent(
+                  cid,
+                  () => {
+                    'course_id': cid,
+                    'course_title': title,
+                    if (teacher != null && teacher.isNotEmpty)
+                      'teacher': teacher,
+                    if (termName.isNotEmpty) 'term_name': termName,
+                    'active_months': <String>[],
+                  },
                 );
-                final endAt = int.tryParse(_rawEndAt(normC)?.toString() ?? '');
-                final teacher =
-                    c['realname']?.toString() ??
-                    c['teacher']?.toString() ??
-                    c['lecturer_name']?.toString();
-                final termName = (c['term_name'] ?? c['semester_name'] ?? '')
-                    .toString();
-
-                if (cid != null &&
-                    cid.isNotEmpty &&
-                    title != null &&
-                    title.isNotEmpty) {
-                  final existing = foundCoursesMap.putIfAbsent(
-                    cid,
-                    () => {
-                      'course_id': cid,
-                      'course_title': title,
-                      if (teacher != null && teacher.isNotEmpty)
-                        'teacher': teacher,
-                      if (termName.isNotEmpty) 'term_name': termName,
-                      'active_months': <String>[],
-                    },
-                  );
-                  if (termName.isNotEmpty &&
-                      (existing['term_name']?.toString().isEmpty ?? true)) {
-                    existing['term_name'] = termName;
-                  }
-                  final activeMonths = existing['active_months'] as List;
-                  if (!activeMonths.contains(normMonth)) {
-                    activeMonths.add(normMonth);
-                  }
-
-                  final dt = parseZhiyunTimestamp(startAt);
-                  if (dt != null) {
-                    final dKey =
-                        '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
-                    if (subId != null && subId.isNotEmpty && subId != cid) {
-                      _knownSubIds['${cid}_$dKey'] = subId;
-                      _knownSubIds['${cid}_${dKey}_${dt.hour}'] = subId;
-                      _knownSubIds['${cid}_${dKey}_${dt.hour}_${dt.minute}'] =
-                          subId;
-                    }
-
-                    foundSessions.add({
-                      'course_id': cid,
-                      'course_title': title,
-                      if (c['sub_title'] != null &&
-                          c['sub_title'].toString().trim().isNotEmpty)
-                        'sub_title': c['sub_title'].toString().trim(),
-                      'sub_id': (subId != null && subId != cid) ? subId : '',
-                      if (teacher != null && teacher.isNotEmpty)
-                        'teacher': teacher,
-                      'start_at': startAt,
-                      'end_at': endAt,
-                      'date': dKey,
-                      if (normC['status'] != null)
-                        'status': normC['status'].toString(),
-                      if (normC['sub_status'] != null)
-                        'sub_status': normC['sub_status'].toString(),
-                      if (normC['live_status'] != null)
-                        'live_status': normC['live_status'].toString(),
-                      if (normC['is_live'] != null) 'is_live': normC['is_live'],
-                      if (normC['playback'] != null)
-                        'playback': normC['playback'],
-                      if (normC['video_url'] != null)
-                        'video_url': normC['video_url'],
-                      if (normC['play_url'] != null)
-                        'play_url': normC['play_url'],
-                      if (normC['m3u8'] != null) 'm3u8': normC['m3u8'],
-                      if (normC['replay_url'] != null)
-                        'replay_url': normC['replay_url'],
-                      if (normC['live_url'] != null)
-                        'live_url': normC['live_url'],
-                      if (normC['has_replay'] != null)
-                        'has_replay': normC['has_replay'],
-                      if (normC['is_replay'] != null)
-                        'is_replay': normC['is_replay'],
-                      'status_label': normC['status_label']?.toString() ?? '',
-                      'month': normMonth,
-                    });
-                  }
+                if (termName.isNotEmpty &&
+                    (existing['term_name']?.toString().isEmpty ?? true)) {
+                  existing['term_name'] = termName;
                 }
+                final activeMonths = existing['active_months'] as List;
+                if (!activeMonths.contains(normMonth)) {
+                  activeMonths.add(normMonth);
+                }
+              }
+              final dt = parseZhiyunTimestamp(startAt);
+              if (dt != null) {
+                final dKey =
+                    '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+                if (subId != null && subId.isNotEmpty && subId != cid) {
+                  _knownSubIds['${cid}_$dKey'] = subId;
+                  _knownSubIds['${cid}_${dKey}_${dt.hour}'] = subId;
+                  _knownSubIds['${cid}_${dKey}_${dt.hour}_${dt.minute}'] =
+                      subId;
+                }
+
+                foundSessions.add({
+                  'course_id': cid,
+                  'course_title': title,
+                  if (c['sub_title'] != null &&
+                      c['sub_title'].toString().trim().isNotEmpty)
+                    'sub_title': c['sub_title'].toString().trim(),
+                  'sub_id': (subId != null && subId != cid) ? subId : '',
+                  if (teacher != null && teacher.isNotEmpty) 'teacher': teacher,
+                  'start_at': startAt,
+                  'end_at': endAt,
+                  'date': dKey,
+                  if (c['status'] != null) 'status': c['status'].toString(),
+                  if (c['sub_status'] != null)
+                    'sub_status': c['sub_status'].toString(),
+                  if (c['live_status'] != null)
+                    'live_status': c['live_status'].toString(),
+                  if (c['is_live'] != null) 'is_live': c['is_live'],
+                  if (c['playback'] != null) 'playback': c['playback'],
+                  if (c['video_url'] != null) 'video_url': c['video_url'],
+                  if (c['play_url'] != null) 'play_url': c['play_url'],
+                  if (c['m3u8'] != null) 'm3u8': c['m3u8'],
+                  if (c['replay_url'] != null) 'replay_url': c['replay_url'],
+                  if (c['live_url'] != null) 'live_url': c['live_url'],
+                  if (c['has_replay'] != null) 'has_replay': c['has_replay'],
+                  if (c['is_replay'] != null) 'is_replay': c['is_replay'],
+                  'status_label': c['status_label']?.toString() ?? '',
+                  'month': normMonth,
+                });
               }
             }
             // 成功解析出 list 结构，无需再用补零月份重复请求

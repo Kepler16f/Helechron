@@ -10,12 +10,14 @@ class SessionCard extends StatefulWidget {
   final List<Session> sessionList;
   final Color? backgroundColor;
   final bool hideInfomation;
+  final String? semesterName;
   final String? preferredHalfTag;
 
   const SessionCard({
     super.key,
     required this.sessionList,
     this.hideInfomation = false,
+    this.semesterName,
     this.preferredHalfTag,
     this.backgroundColor,
   });
@@ -91,6 +93,8 @@ class _SessionCardState extends State<SessionCard>
             CupertinoPageRoute(
               builder: (context) => CourseDetailPage(
                 courseId: widget.sessionList[0].id,
+                courseName: widget.sessionList[0].name,
+                semesterName: widget.semesterName,
                 preferredHalfTag: widget.preferredHalfTag,
               ),
               title: widget.sessionList[0].name,
@@ -110,6 +114,8 @@ class _SessionCardState extends State<SessionCard>
                       CupertinoPageRoute(
                         builder: (context) => CourseDetailPage(
                           courseId: s.id,
+                          courseName: s.name,
+                          semesterName: widget.semesterName,
                           preferredHalfTag: widget.preferredHalfTag,
                         ),
                         title: s.name,

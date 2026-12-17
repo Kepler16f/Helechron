@@ -136,6 +136,7 @@ class ScheduleView extends StatelessWidget {
                               sessionsByDayOfWeek,
                               i,
                               constraints,
+                              semesterName: semester.name,
                               preferredHalfTag: preferredHalfTag,
                             ),
                           ],
@@ -158,6 +159,7 @@ class ScheduleView extends StatelessWidget {
                             sessionsByDayOfWeek,
                             7,
                             constraints,
+                            semesterName: semester.name,
                             preferredHalfTag: preferredHalfTag,
                           ),
                         ],
@@ -177,6 +179,7 @@ class ScheduleView extends StatelessWidget {
     List<List<Session>> sessionsByDayOfWeek,
     int day,
     BoxConstraints constraints, {
+    required String semesterName,
     String? preferredHalfTag,
   }) {
     List<Tuple<int, int>> period = [];
@@ -205,7 +208,7 @@ class ScheduleView extends StatelessWidget {
         if (!(period[i].item2 < sl || sr < period[i].item1)) {
           bool added = false;
           for (var t in sessionList[i]) {
-            if (t.id == s.id) {
+            if (t.id == s.id && t.name == s.name) {
               added = true;
               Set<int> timeSet = Set.from(t.time);
               timeSet.addAll(s.time);
@@ -235,6 +238,7 @@ class ScheduleView extends StatelessWidget {
             child: SessionCard(
               sessionList: sessionList[i],
               hideInfomation: false,
+              semesterName: semesterName,
               preferredHalfTag: preferredHalfTag,
             ),
           ),

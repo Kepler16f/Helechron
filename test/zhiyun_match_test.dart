@@ -11,6 +11,192 @@ import 'package:celechron/services/zhiyun_service.dart';
 import 'package:hive/hive.dart';
 
 void main() {
+  group('智云主页时间匹配', () {
+    final start = DateTime(2026, 12, 15, 8);
+    final period = Period(
+      startTime: start,
+      endTime: start.add(const Duration(minutes: 95)),
+      summary: '微积分（甲）Ⅰ',
+    );
+    final course = Course.fromGrsSession(
+      Session.empty()
+        ..name = period.summary
+        ..teacher = '李老师'
+        ..id = 'LOCAL_MATH'
+        ..time = [1, 2],
+    );
+
+    Map<String, dynamic> row(
+      DateTime date,
+      String id, {
+      String? name,
+      String? teacher,
+    }) => {
+      'course_id': id,
+      'sub_id': '2$id',
+      'course_title': name ?? '主页别名',
+      if (teacher != null) 'teacher': teacher,
+      'start_at': date.millisecondsSinceEpoch ~/ 1000,
+      'end_at': date.add(const Duration(minutes: 90)).millisecondsSinceEpoch,
+      'status': '6',
+    };
+
+    Map<String, dynamic>? pick(List<Map<String, dynamic>> rows) =>
+        ZhiyunService.matchHomeSession(
+          course: course,
+          period: period,
+          sessions: rows,
+        );
+
+    test('主页仅用时间戳分组，别名、无课程名均可匹配，不把 sub_id 当作课程号', () {
+      for (final stamp in [
+        start.millisecondsSinceEpoch,
+        start.millisecondsSinceEpoch ~/ 1000,
+      ]) {
+        final rows = ZhiyunService.homeScheduleItems({
+          'data': {
+            'list': {
+              '$stamp': {
+                'course': [
+                  {'course_id': 86957, 'id': 2009484, 'status': 6},
+                ],
+              },
+            },
+          },
+        });
+        final match = pick(rows);
+        expect(match?['course_id'], '86957');
+        expect(match?['sub_id'], '2009484');
+      }
+    });
+
+    test('同名预制课和同日错时课不能替代本次排课，允许连堂与时间微调', () {
+      final other = [
+        row(DateTime(2027, 3, 16, 8), '90001', name: course.name),
+        row(DateTime(2026, 12, 15, 14), '90002', name: course.name),
+        row(
+          start.subtract(const Duration(minutes: 90)),
+          '90003',
+          name: course.name,
+        ),
+      ];
+      expect(pick(other), isNull);
+      final near = row(start.add(const Duration(minutes: 6)), '85000');
+      expect(pick([...other, near]), near);
+      expect(pick([near, ...other.reversed]), near);
+      expect(
+        pick([
+          row(start.add(const Duration(minutes: 50)), '85001')
+            ..['end_at'] = period.endTime.millisecondsSinceEpoch,
+        ]),
+        isNotNull,
+      );
+      expect(
+        pick([
+          row(start.add(const Duration(minutes: 16)), '85002')
+            ..remove('end_at'),
+        ]),
+        isNull,
+      );
+    });
+
+    test('同一时段按课名、教师消歧，无法区分则拒绝猜测，重复记录不算冲突', () {
+      final a = row(start, '80001', name: course.name);
+      final b = row(start, '80002', name: course.name);
+      expect(pick([a, b]), isNull);
+      expect(
+        pick([
+          a,
+          {...a},
+        ]),
+        a,
+      );
+      expect(
+        pick([
+          a,
+          {...b, 'teacher': '李老师'},
+        ])?['course_id'],
+        '80002',
+      );
+      expect(pick([a, row(start, '80003')]), a);
+      expect(
+        pick([
+          {...a, 'show': 'no'},
+        ]),
+        isNull,
+      );
+    });
+
+    test('详情命中主页就直接返回该课节，不使用旧 ID、预制课或同名搜索', () async {
+      final tmp = Directory.systemTemp.createTempSync('home_course_test_');
+      Hive.init(tmp.path);
+      final box = await Hive.openBox('dbOptions');
+      addTearDown(() async {
+        ZhiyunService.clearCacheSync();
+        await box.close();
+        await Hive.deleteFromDisk();
+        if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+      });
+      await box.put('zhiyun_cache_schema_v', 4);
+      await box.put('zhiyun_cid_LOCAL_MATH', '99999');
+      await box.put(
+        'zhiyun_my_courses',
+        jsonEncode([
+          {
+            'course_title': course.name,
+            'course_id': '99999',
+            'term_name': '2026-2027学年春夏学期',
+          },
+        ]),
+      );
+      await box.put('zhiyun_my_sessions', jsonEncode([row(start, '85555')]));
+      Future<ZhiyunReplayInfo?> lookup(List<Map<String, dynamic>>? rows) =>
+          ZhiyunService.getLessonReplay(
+            course: course,
+            period: period,
+            loadDay: (date) async {
+              expect(date, start);
+              return rows;
+            },
+          );
+      final match = await lookup([row(start, '87777')]);
+      expect(match?.courseId, '87777');
+      expect(match?.subId, '287777');
+      expect(match?.hasReplay, isTrue);
+      expect((await lookup([]))?.courseId, isNull);
+      expect(
+        (await lookup([row(start, '88001'), row(start, '88002')]))?.courseId,
+        isNull,
+      );
+      expect((await lookup(null))?.courseId, '85555');
+      final offline = await ZhiyunService.resolveHomeSession(
+        course: course,
+        period: period,
+        loadDay: (_) async => throw const SocketException('离线'),
+      );
+      expect(offline?['course_id'], '85555');
+      await box.put('zhiyun_unbind_LOCAL_MATH', true);
+      expect(
+        await ZhiyunService.resolveHomeSession(
+          course: course,
+          period: period,
+          loadDay: (_) => throw StateError('不应刷新'),
+        ),
+        isNull,
+      );
+      await box.delete('zhiyun_unbind_LOCAL_MATH');
+      await box.put('zhiyun_manual_cid_LOCAL_MATH', '88000');
+      expect(
+        (await ZhiyunService.resolveHomeSession(
+          course: course,
+          period: period,
+          loadDay: (_) => throw StateError('不应刷新'),
+        ))?['course_id'],
+        '88000',
+      );
+    });
+  });
+
   group('ZhiyunService 课程名称与回放匹配逻辑测试', () {
     test('课程名称归一化测试', () {
       expect(ZhiyunService.normalizeCourseName('微积分（甲）Ⅰ(01)'), equals('微积分甲1'));

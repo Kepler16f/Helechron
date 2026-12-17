@@ -10,11 +10,13 @@ import 'package:celechron/page/scholar/course_detail/course_detail_view.dart';
 
 class CourseBriefCard extends StatelessWidget {
   final Course course;
+  final String? semesterName;
   final bool allowDirect;
   final bool showZhiyunInDetail;
 
   const CourseBriefCard({
     required this.course,
+    this.semesterName,
     this.allowDirect = false,
     this.showZhiyunInDetail = true,
     super.key,
@@ -32,6 +34,8 @@ class CourseBriefCard extends StatelessWidget {
               CupertinoPageRoute(
                 builder: (context) => CourseDetailPage(
                   courseId: course.id,
+                  courseName: course.name,
+                  semesterName: semesterName,
                   showZhiyun: showZhiyunInDetail,
                 ),
               ),

@@ -9,6 +9,7 @@ import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
 import 'package:celechron/http/zjuServices/network_defense.dart';
 import 'package:celechron/model/course.dart';
+import 'package:celechron/model/period.dart';
 import 'package:celechron/model/option.dart';
 import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/services/ohos_native_service.dart';
@@ -86,6 +87,7 @@ class _GeneratedLessonResource {
 /// - 自定义保存目录与本地已下载状态识别（一键打开）
 class ZhiyunResourceBatchPage extends StatefulWidget {
   final Course course;
+  final Period? period;
   final String? initialCourseId;
   final String? semesterName;
   final String? preferredHalfTag;
@@ -94,6 +96,7 @@ class ZhiyunResourceBatchPage extends StatefulWidget {
   const ZhiyunResourceBatchPage({
     super.key,
     required this.course,
+    this.period,
     this.initialCourseId,
     this.semesterName,
     this.preferredHalfTag,
@@ -280,24 +283,13 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
     if (_resolvedCourseId != null && _resolvedCourseId!.isNotEmpty) {
       return _resolvedCourseId;
     }
-    final known = ZhiyunService.getKnownCourseId(
-      widget.course.name,
-      courseCode: widget.course.id,
-      teacher: widget.course.teacher,
+    final match = await ZhiyunService.resolveHomeSession(
       course: widget.course,
+      period: widget.period,
       semesterName: widget.semesterName,
       preferredHalfTag: widget.preferredHalfTag,
     );
-    if (known != null && known.isNotEmpty) {
-      _resolvedCourseId = known;
-      return known;
-    }
-    final resolved = await ZhiyunService.getLessonReplay(
-      course: widget.course,
-      semesterName: widget.semesterName,
-      preferredHalfTag: widget.preferredHalfTag,
-    );
-    final resolvedCid = resolved?.courseId;
+    final resolvedCid = match?['course_id']?.toString();
     if (resolvedCid != null && resolvedCid.isNotEmpty) {
       _resolvedCourseId = resolvedCid;
       return resolvedCid;
@@ -331,7 +323,7 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
       if (cid == null || cid.isEmpty) {
         setState(() {
           _loadingCatalogue = false;
-          _fatalError = '未检索到该课程的智云课堂 ID，请先返回课程详情并在上方智云课堂卡片完成同步或绑定。';
+          _fatalError = '未匹配到对应时段的智云排课，请在课程详情中重新匹配或手动绑定。';
         });
         return;
       }

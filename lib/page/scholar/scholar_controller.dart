@@ -19,8 +19,8 @@ class ScholarController extends GetxController {
   final Rx<Duration> _durationToLastUpdateCourse = const Duration().obs;
   final Rx<Duration> _durationToLastUpdateHomework = const Duration().obs;
 
-  // 直接初始化为 0，避免 late final 的初始化时机问题
-  final RxInt semesterIndex = 0.obs;
+  // 用学期名而非数组位置：刷新插入预制学期后仍选中原学期。
+  final selectedSemesterName = RxnString();
 
   Timer? _timer;
 
@@ -65,23 +65,8 @@ class ScholarController extends GetxController {
 
   List<Semester> get semesters => _scholar.value.semesters;
 
-  // Getter 保持纯净，不包含任何副作用（不修改状态）
-  Semester get selectedSemester {
-    final index = semesterIndex.value;
-
-    // 如果学期列表为空，返回当前学期
-    if (semesters.isEmpty) {
-      return _scholar.value.thisSemester;
-    }
-
-    // 如果索引无效，返回当前学期
-    if (index < 0 || index >= semesters.length) {
-      return _scholar.value.thisSemester;
-    }
-
-    // 索引有效，返回对应的学期
-    return semesters[index];
-  }
+  Semester get selectedSemester =>
+      scholar.semesterNamed(selectedSemesterName.value);
 
   Duration get durationToLastUpdateGrade => _durationToLastUpdateGrade.value;
   Duration get durationToLastUpdateCourse => _durationToLastUpdateCourse.value;
@@ -220,12 +205,6 @@ class ScholarController extends GetxController {
   @override
   void onReady() {
     super.onReady();
-    // 在生命周期方法中正确初始化 semesterIndex
-    final thisSemesterIndex = semesters.indexWhere(
-      (e) => e.name == _scholar.value.thisSemester.name,
-    );
-    semesterIndex.value = thisSemesterIndex >= 0 ? thisSemesterIndex : 0;
-
     _syncWidgetData();
     TodoTaskSync.syncFromScholar();
     _timer = Timer.periodic(const Duration(seconds: 15), (timer) {

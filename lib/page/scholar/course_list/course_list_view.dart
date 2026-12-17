@@ -17,10 +17,17 @@ import 'course_list_controller.dart';
 class CourseListPage extends StatelessWidget {
   late final CourseListController _courseListController;
 
-  CourseListPage({required String initialSemesterName, super.key}) {
+  CourseListPage({
+    required String initialSemesterName,
+    RxnString? selectedName,
+    super.key,
+  }) {
     Get.delete<CourseListController>();
     _courseListController = Get.put(
-      CourseListController(initialName: initialSemesterName),
+      CourseListController(
+        initialName: initialSemesterName,
+        selectedName: selectedName,
+      ),
     );
   }
 
@@ -40,13 +47,12 @@ class CourseListPage extends StatelessWidget {
                 '${semester.name.substring(2, 5)}${semester.name.substring(7, 11)}';
             return Obx(() {
               final selected =
-                  _courseListController.semesterIndex.value == index;
+                  _courseListController.semester.name == semester.name;
               return AelChip(
                 label: label,
                 tone: selected ? AelChipTone.primary : AelChipTone.neutral,
                 onTap: () {
-                  _courseListController.semesterIndex.value = index;
-                  _courseListController.semesterIndex.refresh();
+                  _courseListController.selectedName.value = semester.name;
                 },
               );
             });
@@ -118,7 +124,7 @@ class CourseListPage extends StatelessWidget {
                         child: CourseBriefCard(
                           course: courses[index],
                           allowDirect: true,
-                          showZhiyunInDetail: false,
+                          semesterName: _courseListController.semester.name,
                         ),
                       ),
                       childCount: courses.length,
@@ -145,7 +151,8 @@ class CourseListPage extends StatelessWidget {
                               child: CourseBriefCard(
                                 course: courses[leftIdx],
                                 allowDirect: true,
-                                showZhiyunInDetail: false,
+                                semesterName:
+                                    _courseListController.semester.name,
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -154,7 +161,8 @@ class CourseListPage extends StatelessWidget {
                                   ? CourseBriefCard(
                                       course: courses[rightIdx],
                                       allowDirect: true,
-                                      showZhiyunInDetail: false,
+                                      semesterName:
+                                          _courseListController.semester.name,
                                     )
                                   : const SizedBox.shrink(),
                             ),

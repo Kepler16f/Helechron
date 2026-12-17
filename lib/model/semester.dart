@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:celechron/model/exams_dto.dart';
 import 'package:celechron/model/period.dart';
 import 'package:celechron/utils/gpa_helper.dart';
@@ -69,11 +70,11 @@ class Semester {
         _sessions = [];
 
   String get firstHalfName {
-    return name.substring(9, 10);
+    return name.length >= 11 ? name.substring(9, 10) : '上半';
   }
 
   String get secondHalfName {
-    return name.substring(10, 11);
+    return name.length >= 11 ? name.substring(10, 11) : '下半';
   }
 
   // 课程数据
@@ -106,6 +107,44 @@ class Semester {
   // 所有课程（几乎没用，绘制课程表是要分学期的，看下面的）
   List<Session> get sessions => _sessions;
 
+  static bool missingTimetableField(String? value) => const {
+        '', '未知教师', '未知', '未定', '待定', '暂无', 'null', '--',
+      }.contains(value?.trim() ?? '');
+
+  // 缓存反序列化后，课程详情与学期课表持有不同的 Session 对象。
+  // 两处都按课名和完整节次匹配，不能把两个空 ID 当成同一门课。
+  static bool _fillCachedSlot(List<Session> slots, Session incoming) {
+    for (final old in slots) {
+      if (old.name != incoming.name ||
+          (old.id != null && incoming.id != null && old.id != incoming.id) ||
+          old.dayOfWeek != incoming.dayOfWeek ||
+          old.oddWeek != incoming.oddWeek ||
+          old.evenWeek != incoming.evenWeek ||
+          !listEquals(old.customRepeatWeeks, incoming.customRepeatWeeks) ||
+          !listEquals(old.time, incoming.time)) {
+        continue;
+      }
+      if ((old.firstHalf || old.secondHalf) &&
+          (old.firstHalf != incoming.firstHalf ||
+              old.secondHalf != incoming.secondHalf)) {
+        continue;
+      }
+      if (missingTimetableField(old.teacher) &&
+          !missingTimetableField(incoming.teacher)) {
+        old.teacher = incoming.teacher;
+      }
+      if (missingTimetableField(old.location) &&
+          !missingTimetableField(incoming.location)) {
+        old.location = incoming.location;
+      }
+      old.firstHalf = incoming.firstHalf;
+      old.secondHalf = incoming.secondHalf;
+      old.id ??= incoming.id;
+      return true;
+    }
+    return false;
+  }
+
   void mergePartialFrom(Semester incoming) {
     // 用于部分刷新失败时补充新数据；空或不完整对象不得替换已有课程安排。
     // 新增的 sessions 会影响 periods 缓存，必须先失效。
@@ -126,8 +165,15 @@ class Semester {
         _courses[entry.key] = entry.value;
         continue;
       }
+      if (missingTimetableField(existing.teacher) &&
+          !missingTimetableField(entry.value.teacher)) {
+        existing.teacher = entry.value.teacher;
+      }
+      if (existing.credit == 0) existing.credit = entry.value.credit;
       for (final session in entry.value.sessions) {
-        existing.completeSession(session);
+        if (!_fillCachedSlot(existing.sessions, session)) {
+          existing.completeSession(session);
+        }
       }
       if (entry.value.grade != null) {
         existing.completeGrade(entry.value.grade!);
@@ -143,12 +189,7 @@ class Semester {
       }
     }
     for (final session in incoming.sessions) {
-      final duplicate = _sessions.any((existing) =>
-          existing.id == session.id &&
-          existing.dayOfWeek == session.dayOfWeek &&
-          existing.time.join(',') == session.time.join(',') &&
-          existing.location == session.location);
-      if (!duplicate) _sessions.add(session);
+      if (!_fillCachedSlot(_sessions, session)) _sessions.add(session);
     }
     for (final grade in incoming.grades) {
       final duplicate = _grades.any((existing) =>
@@ -210,6 +251,9 @@ class Semester {
   List<Period>? _periodsCache;
 
   void _invalidatePeriodsCache() => _periodsCache = null;
+
+  /// 备用数据源补齐已存在的节次后，日历需重建时段。
+  void invalidateSchedule() => _invalidatePeriodsCache();
 
   // 构建代价高，缓存结果；任何影响构建输入的 mutator 都必须调用 _invalidatePeriodsCache。
   // 调用方不得原地修改返回的列表（需要排序等操作时先拷贝）。
@@ -366,6 +410,16 @@ class Semester {
       periods.add(period);
     }
     return periods;
+  }
+
+  /// 按校历实际分界（包含调课），不假设两半学期恰好相隔 8 周。
+  bool isFirstHalfDate(DateTime date) {
+    final day = DateTime(date.year, date.month, date.day);
+    final original = _exchanges[day] ?? day;
+    final second = _dayOfWeekToDays.last
+        .expand((week) => week)
+        .expand((days) => days);
+    return !second.any((d) => !d.isAfter(original));
   }
 
   DateTime get firstDay {

@@ -23,6 +23,7 @@ import 'package:celechron/services/diagnostic_log_service.dart';
 
 import 'zjuServices/zjuam.dart';
 import 'zjuServices/zdbk.dart';
+import 'zjuServices/eta.dart';
 import 'zjuServices/sztz.dart';
 import 'package:celechron/services/zhiyun_service.dart';
 import 'zjuServices/network_defense.dart';
@@ -405,6 +406,7 @@ class UgrsSpider implements Spider {
     var calendarFallback = 0;
     var timetableFetches = <Future<String?>>[];
     var cancelTimetableFetch = false;
+    final failedTerms = <String>{};
 
     for (final queryAcademicYearStart
         in timetableYearPlan.yearsFrom(yearEnroll)) {
@@ -525,6 +527,7 @@ class UgrsSpider implements Spider {
               ? '$queryAcademicYear-1'
               : '$queryAcademicYear-2';
           var sessions = value.item2.toList();
+          if (value.item1 != null) failedTerms.add(semKey);
           if (isProbeYear &&
               sessions.isEmpty &&
               isExpectedTimetableProbeMiss(value.item1)) {
@@ -554,6 +557,7 @@ class UgrsSpider implements Spider {
           }
           return await Future.value(value.item1?.toString());
         } on Object catch (error, stackTrace) {
+          failedTerms.add('$queryAcademicYear-${season.startsWith('1') ? 1 : 2}');
           if (isProbeYear && isExpectedTimetableProbeMiss(error)) {
             return null;
           }
@@ -796,6 +800,63 @@ class UgrsSpider implements Spider {
         details: details.isEmpty ? null : details,
       );
     }());
+
+    // 等成绩、考试都归入对应学期，才能识别“有课程但没有教务节次”的情况。
+    // 只补本学期及相邻选课学期，不为历史空学期逐年发请求。
+    fetches[1] = Future.wait(fetches.take(4)).then((results) async {
+      final failure = results[1];
+      final year = academicYearStartFor(now);
+      final spring = now.month >= 2 && now.month <= 8;
+      final keys = {
+        '$year-${year + 1}-${spring ? 2 : 1}',
+        if (spring) '${year + 1}-${year + 2}-1' else '$year-${year + 1}-2',
+      };
+      final targets = <String, String>{};
+      for (final key in keys) {
+        final index = semesterIndexMap[key];
+        if (index == null) continue;
+        final sem = outSemesters[index];
+        if (failedTerms.contains(key) || Eta.needsTimetable(sem)) {
+          targets[sem.name] = key;
+        }
+      }
+      if (targets.isEmpty || _username.isEmpty) return failure;
+      final owner = _username;
+      try {
+        final tables = await _zdbk
+            .getEtaTimetables(_httpClient, owner, targets.keys.toSet())
+            .timeout(const Duration(seconds: 10));
+        if (owner != _username) return failure;
+        var count = 0;
+        for (final entry in tables.entries) {
+          final key = targets[entry.key];
+          if (key == null) continue;
+          count += Eta.supplement(
+            outSemesters[semesterIndexMap[key]!],
+            key,
+            entry.value,
+            primaryFailed: failedTerms.contains(key),
+          );
+        }
+        DiagnosticLogService.instance.record(
+          level: CelechronLogLevel.info,
+          module: '课表',
+          operation: 'etaFallback',
+          message: 'ETA 取得 ${tables.length} 个学期，补齐 $count 条排课',
+        );
+        if (count > 0 && failure == null) {
+          return degradedRefreshText('已通过 ETA 补齐 $count 条排课');
+        }
+      } catch (error) {
+        DiagnosticLogService.instance.record(
+          level: CelechronLogLevel.warning,
+          module: '课表',
+          operation: 'etaFallback',
+          message: 'ETA 暂不可用，保留教务数据：${error.runtimeType}',
+        );
+      }
+      return failure;
+    });
 
     // 异步刷新：每完成一个顶层任务就向上层回调一次当前进度。
     // 校历(0)、课表(1)、考试(2)、成绩(3)共同拼出学期数据，全部成功后才暴露学期

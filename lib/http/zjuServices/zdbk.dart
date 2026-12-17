@@ -195,6 +195,7 @@ class Zdbk {
     _jSessionId = null;
     _route = null;
     _iPlanetDirectoryPro = null;
+    Eta.clearSession();
     _captcha = null;
   }
 
@@ -748,6 +749,13 @@ class Zdbk {
       }
     });
   }
+
+  Future<Map<String, List<Session>>> getEtaTimetables(
+    HttpClient client,
+    String studentId,
+    Set<String> semesters,
+  ) => Eta.getTimetables(client, _iPlanetDirectoryPro,
+      studentId: studentId, semesters: semesters);
 
   Future<Tuple<Exception?, Iterable<Session>>> getTimetable(
       HttpClient httpClient, String year, String semester) async {

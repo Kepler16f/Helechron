@@ -5,28 +5,24 @@ import 'package:celechron/model/scholar.dart';
 
 class CourseScheduleController extends GetxController {
   final _scholar = Get.find<Rx<Scholar>>(tag: 'scholar');
-  late final RxInt semesterIndex;
+  final RxnString selectedName;
   late final RxBool firstOrSecondSemester;
   RxBool hideCourseInfomation = false.obs;
 
-  Semester get semester => _scholar.value.semesters[semesterIndex.value];
+  Semester get semester => _scholar.value.semesterNamed(selectedName.value);
   List<Semester> get semesters => _scholar.value.semesters;
-
-  void init(String initialName, bool initialFirstOrSecondSemester) {
-    semesterIndex = semesters.indexWhere((e) => e.name == initialName).obs;
-    firstOrSecondSemester = initialFirstOrSecondSemester.obs;
-  }
 
   CourseScheduleController({
     required String initialName,
     required bool initialFirstOrSecondSemester,
     required bool initialHideCourseInfomation,
-  }) {
-    init(initialName, initialFirstOrSecondSemester);
+    RxnString? selectedName,
+  }) : selectedName = selectedName ?? RxnString(initialName) {
+    firstOrSecondSemester = initialFirstOrSecondSemester.obs;
     hideCourseInfomation = initialHideCourseInfomation.obs;
   }
 
   List<List<Session>> get sessionsByDayOfWeek => firstOrSecondSemester.value
-      ? _scholar.value.semesters[semesterIndex.value].firstHalfTimetable
-      : _scholar.value.semesters[semesterIndex.value].secondHalfTimetable;
+      ? semester.firstHalfTimetable
+      : semester.secondHalfTimetable;
 }

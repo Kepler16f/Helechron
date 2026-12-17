@@ -42,22 +42,26 @@ class CourseDetailPage extends StatelessWidget {
 
   factory CourseDetailPage({
     required String? courseId,
+    String? courseName,
     Period? period,
     bool showZhiyun = true,
     String? semesterName,
     String? preferredHalfTag,
     Key? key,
   }) {
-    final resolved = _findCourseWithSemester(courseId, period: period);
+    final resolved = _findCourseWithSemester(
+      courseId,
+      period: period,
+      courseName: courseName,
+      semesterName: semesterName,
+    );
     String? resolvedHalfTag = preferredHalfTag;
     if (resolvedHalfTag == null &&
         period != null &&
         resolved.$2 != null &&
         resolved.$2!.name.length >= 11) {
       final sem = resolved.$2!;
-      final weeksFromStart =
-          period.startTime.difference(sem.firstDay).inDays ~/ 7;
-      final isFirstHalf = weeksFromStart < 8;
+      final isFirstHalf = sem.isFirstHalfDate(period.startTime);
       final isSpringSummer = sem.name.contains('春夏');
       resolvedHalfTag = isFirstHalf
           ? (isSpringSummer ? 'spring' : 'autumn')
@@ -91,55 +95,46 @@ class CourseDetailPage extends StatelessWidget {
   /// - 课程列表：传入 [Course.id]
   static (Course?, Semester?) _findCourseWithSemester(
     String? courseId, {
+    String? courseName,
+    String? semesterName,
     Period? period,
   }) {
     final hasCourseId = courseId != null && courseId.isNotEmpty;
-    final periodSummary = period?.summary.trim() ?? '';
+    final periodSummary = period?.summary.trim() ?? courseName?.trim() ?? '';
     if (!hasCourseId && periodSummary.isEmpty) {
       return (null, null);
     }
     try {
       final scholar = Get.find<Rx<Scholar>>(tag: 'scholar');
-      if (hasCourseId) {
-        for (final semester in scholar.value.semesters) {
-          final byKey = semester.courses[courseId];
-          if (byKey != null) {
-            return (byKey, semester);
-          }
-          for (final candidate in semester.courses.values) {
-            if (candidate.id == courseId) {
-              return (candidate, semester);
-            }
-            if (candidate.grade?.id == courseId) {
-              return (candidate, semester);
-            }
-            for (final session in candidate.sessions) {
-              if (session.id != null && session.id == courseId) {
-                return (candidate, semester);
-              }
-            }
-          }
-        }
-      }
-      if (periodSummary.isNotEmpty) {
-        (Course?, Semester?) fallback = (null, null);
-        for (final semester in scholar.value.semesters) {
-          final matchesSemesterDate =
-              period != null &&
-              !period.startTime.isBefore(semester.firstDay) &&
-              !period.startTime.isAfter(
-                semester.lastDay.add(const Duration(days: 14)),
-              );
-          for (final candidate in semester.courses.values) {
-            if (candidate.name == periodSummary) {
-              if (matchesSemesterDate) {
-                return (candidate, semester);
-              }
-              fallback = (candidate, semester);
+      final semesters = scholar.value.semesters
+          .where((s) => semesterName == null || s.name == semesterName)
+          .toList();
+      // 预排课可能排在列表首位，不能先按跨学期复用的教务标识返回。
+      bool inTerm(Semester s) =>
+          period != null &&
+          !period.startTime.isBefore(s.firstDay) &&
+          !period.startTime.isAfter(s.lastDay.add(const Duration(days: 14)));
+      final ordered = [
+        ...semesters.where(inTerm),
+        ...semesters.where((s) => !inTerm(s)),
+      ];
+      for (final sem in ordered) {
+        if (hasCourseId) {
+          final byKey = sem.courses[courseId];
+          if (byKey != null) return (byKey, sem);
+          for (final c in sem.courses.values) {
+            if (c.id == courseId ||
+                c.grade?.id == courseId ||
+                c.sessions.any((s) => s.id == courseId)) {
+              return (c, sem);
             }
           }
         }
-        if (fallback.$1 != null) return fallback;
+        if (periodSummary.isNotEmpty) {
+          for (final c in sem.courses.values) {
+            if (c.name.trim() == periodSummary) return (c, sem);
+          }
+        }
       }
     } catch (error, stackTrace) {
       DiagnosticLogService.instance.record(
@@ -369,25 +364,17 @@ class CourseDetailPage extends StatelessWidget {
     // 2. 与“日程/课表”入口保持一致：检查该课程是否有任何已到达（或即将进入）上课时间的节次；
     // 仅当该课程所有节次都仍在未来（尚未开课）时才隐藏智云课堂卡片。
     try {
-      if (Get.isRegistered<Rx<Scholar>>(tag: 'scholar')) {
-        final scholar = Get.find<Rx<Scholar>>(tag: 'scholar').value;
-        final coursePeriods = scholar.periods.where(
+      final coursePeriods = ZhiyunService.coursePeriods(
+        c,
+        semesterName: semesterName,
+        preferredHalfTag: preferredHalfTag,
+      );
+      if (coursePeriods.isNotEmpty) {
+        final hasStartedAny = coursePeriods.any(
           (p) =>
-              p.type == PeriodType.classes &&
-              (p.fromUid == c.id ||
-                  p.summary == c.name ||
-                  c.sessions.any((s) => s.id != null && s.id == p.fromUid)),
+              !now.isBefore(p.startTime.subtract(const Duration(minutes: 20))),
         );
-
-        if (coursePeriods.isNotEmpty) {
-          final hasStartedAny = coursePeriods.any(
-            (p) =>
-                !now.isBefore(p.startTime.subtract(const Duration(minutes: 20))),
-          );
-          if (!hasStartedAny) {
-            return false;
-          }
-        }
+        if (!hasStartedAny) return false;
       }
     } catch (e) {
       debugPrint('CourseDetailPage._shouldShowZhiyun error: $e');
@@ -475,6 +462,7 @@ class CourseDetailPage extends StatelessWidget {
                               children: [
                                 CoursewareDownloadCard(
                                   course: c,
+                                  period: period,
                                   semesterName: semesterName,
                                   preferredHalfTag: preferredHalfTag,
                                 ),
@@ -508,6 +496,7 @@ class CourseDetailPage extends StatelessWidget {
                 SliverToBoxAdapter(
                   child: CoursewareDownloadCard(
                     course: c,
+                    period: period,
                     semesterName: semesterName,
                     preferredHalfTag: preferredHalfTag,
                   ),
@@ -549,7 +538,10 @@ class ZhiyunCard extends StatefulWidget {
   final String? semesterName;
   final String? preferredHalfTag;
 
+  final Future<List<Map<String, dynamic>>?> Function(DateTime)? loadDay;
+
   const ZhiyunCard({
+    this.loadDay,
     super.key,
     required this.course,
     this.period,
@@ -573,7 +565,9 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
   @override
   void didUpdateWidget(covariant ZhiyunCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.course.name != widget.course.name ||
+    if (oldWidget.course != widget.course ||
+        oldWidget.loadDay != widget.loadDay ||
+        oldWidget.period?.endTime != widget.period?.endTime ||
         oldWidget.period?.startTime != widget.period?.startTime ||
         oldWidget.semesterName != widget.semesterName ||
         oldWidget.preferredHalfTag != widget.preferredHalfTag) {
@@ -590,6 +584,7 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
 
   void _load() {
     _future = ZhiyunService.getLessonReplay(
+      loadDay: widget.loadDay,
       course: widget.course,
       period: widget.period,
       semesterName: widget.semesterName,
@@ -836,7 +831,7 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
         showAelAlertDialog(
           context: context,
           title: '同步完成',
-          message: '已从智云课堂「我的课程」成功同步并智能匹配了 $count 门专属课程。',
+          message: '已同步 $count 门课程，正在按上课时间重新匹配。',
           confirmLabel: '好',
         );
         setState(() {
@@ -884,7 +879,7 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
               ),
               const SizedBox(height: AelSpacing.md),
               AelButton(
-                label: '从「我的课程」自动同步匹配',
+                label: '刷新「我的课程」排课',
                 icon: AelIcons.refresh,
                 variant: AelButtonVariant.tonal,
                 expanded: true,
@@ -953,6 +948,7 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
   }
 
   Widget _buildCard({
+    String? matchedCourseId,
     required BuildContext context,
     required IconData icon,
     required Color iconColor,
@@ -1036,8 +1032,12 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
                           ),
                           Builder(
                             builder: (context) {
+                              if (matchedCourseId == null) {
+                                return const SizedBox.shrink();
+                              }
                               final lastWatched =
                                   ZhiyunService.getLastWatchedReplay(
+                                    courseId: matchedCourseId,
                                     courseName: widget.course.name,
                                     courseCode: widget.course.id,
                                     scopeKey: _semesterScopeKey,
@@ -1178,16 +1178,20 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
         }
 
         if (snapshot.connectionState == ConnectionState.waiting) {
-          return const SizedBox.shrink();
+          return const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('正在按上课时间匹配智云课堂…'),
+          );
         }
 
         final info = snapshot.data;
         final inLiveWindow = _isInPeriodLiveWindow;
-        if (info == null ||
-            (!info.isLive &&
-                !info.hasReplay &&
-                !(inLiveWindow && info.courseId != null))) {
-          if (_isMissingScholarCredentials()) {
+        if (info == null || info.courseId == null) {
+          final unbound = ZhiyunService.isExplicitlyUnbound(
+            c.name,
+            courseCode: c.id,
+          );
+          if (!unbound && _isMissingScholarCredentials()) {
             return _buildCard(
               context: context,
               icon: AelIcons.warning,
@@ -1209,7 +1213,43 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
               ],
             );
           }
-          return const SizedBox.shrink();
+          return _buildCard(
+            context: context,
+            icon: AelIcons.video,
+            iconColor: colors.primary,
+            title: unbound
+                ? '已解除绑定'
+                : snapshot.hasError
+                ? '排课加载失败'
+                : '未匹配到课节',
+            tag: '个人课表',
+            subtitle: unbound
+                ? '已停止自动匹配，可手动重新绑定。'
+                : snapshot.hasError
+                ? '无法加载智云排课，请稍后重试。'
+                : '未能按上课时间确定唯一课节，请核对智云主页的排课后重试。',
+            buttons: [
+              if (!unbound) ...[
+                Expanded(
+                  child: AelButton(
+                    label: '重新匹配',
+                    icon: AelIcons.refresh,
+                    expanded: true,
+                    onPressed: () => setState(_load),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: AelButton(
+                  label: '手动绑定',
+                  icon: AelIcons.edit,
+                  expanded: true,
+                  onPressed: () => _showBindDialog(context, ''),
+                ),
+              ),
+            ],
+          );
         }
 
         // 状态零：当前课程或课节正在进行实时直播 (isLive)
@@ -1218,6 +1258,7 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
             context: context,
             icon: AelIcons.radio,
             iconColor: colors.error,
+            matchedCourseId: info.courseId,
             title: '智云实时直播',
             tag: '● 正在直播',
             onTagTap: () => _openInAppPlayer(
@@ -1309,6 +1350,7 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
             icon: AelIcons.video,
             iconColor: colors.primary,
             iconForeground: colors.onPrimary,
+            matchedCourseId: info.courseId,
             title: '本节录播回放',
             tag: info.lessonTitle,
             onTagTap: info.courseId != null
@@ -1385,104 +1427,104 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
           );
         }
 
-        // 状态二：整门课程智云房间直达（已确认有回放，或当前处于上课时段）
-        if (info.courseId != null && (info.hasReplay || inLiveWindow)) {
-          return _buildCard(
-            context: context,
-            icon: AelIcons.video,
-            iconColor: colors.primary,
-            iconForeground: colors.onPrimary,
-            title: '智云课堂房间',
-            tag: 'ID: ${info.courseId}',
-            onTagTap: () => _showBindDialog(context, info.courseId!),
-            subtitle: info.hasReplay
-                ? '点击进入该课程专属房间，查看所有课节与回放'
-                : '当前处于上课时段，点击可直达该课程智云课堂房间查看直播',
-            buttons: [
-              Expanded(
-                child: CupertinoButton(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  color: colors.primary,
-                  borderRadius: BorderRadius.circular(AelRadius.pill),
-                  minimumSize: const Size(36, 36),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          AelIcons.externalLink,
-                          size: 16,
+        // 已确定排课但直播/录播状态未就绪时仍保留入口。
+        return _buildCard(
+          context: context,
+          icon: AelIcons.video,
+          iconColor: colors.primary,
+          iconForeground: colors.onPrimary,
+          matchedCourseId: info.courseId,
+          title: '智云课堂房间',
+          tag: '课程详情',
+          onTagTap: () => _showBindDialog(context, info.courseId!),
+          subtitle: info.hasReplay
+              ? '点击进入该课程专属房间，查看所有课节与回放'
+              : inLiveWindow
+              ? '当前处于上课时段，可进入课堂查看直播状态'
+              : '已找到课堂，暂未确认有可用回放。',
+          buttons: [
+            Expanded(
+              child: CupertinoButton(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                color: colors.primary,
+                borderRadius: BorderRadius.circular(AelRadius.pill),
+                minimumSize: const Size(36, 36),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        AelIcons.externalLink,
+                        size: 16,
+                        color: colors.onPrimary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '进入课堂',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
                           color: colors.onPrimary,
                         ),
-                        const SizedBox(width: 6),
-                        Text(
-                          '进入课堂',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: colors.onPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  onPressed: () => _openInAppPlayer(
-                    context,
-                    url: info.livingroomUrl,
-                    title: '课程房间',
-                    courseId: info.courseId,
-                    subId: info.subId,
-                    preferLive: inLiveWindow && !info.hasReplay,
+                      ),
+                    ],
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              AelCircleIconButton(
-                icon: AelIcons.compass,
-                size: 36,
-                iconSize: 16,
-                backgroundColor: colors.tonalTileBg,
-                iconColor: colors.textPrimary,
-                elevated: false,
-                tooltip: '外部浏览器打开',
-                onPressed: () => _openAndRecord(
-                  info.livingroomUrl,
-                  '课程房间',
+                onPressed: () => _openInAppPlayer(
+                  context,
+                  url: info.livingroomUrl,
+                  title: '课程房间',
                   courseId: info.courseId,
+                  subId: info.subId,
+                  preferLive: inLiveWindow && !info.hasReplay,
                 ),
               ),
-              const SizedBox(width: 8),
-              AelCircleIconButton(
-                icon: AelIcons.edit,
-                size: 36,
-                iconSize: 16,
-                backgroundColor: colors.tonalTileBg,
-                iconColor: colors.textPrimary,
-                elevated: false,
-                tooltip: '修改智云课程绑定',
-                onPressed: () => _showBindDialog(context, info.courseId!),
+            ),
+            const SizedBox(width: 8),
+            AelCircleIconButton(
+              icon: AelIcons.compass,
+              size: 36,
+              iconSize: 16,
+              backgroundColor: colors.tonalTileBg,
+              iconColor: colors.textPrimary,
+              elevated: false,
+              tooltip: '外部浏览器打开',
+              onPressed: () => _openAndRecord(
+                info.livingroomUrl,
+                '课程房间',
+                courseId: info.courseId,
               ),
-            ],
-          );
-        }
-
-        // 无直播且无回放时彻底隐藏智云课堂卡片
-        return const SizedBox.shrink();
+            ),
+            const SizedBox(width: 8),
+            AelCircleIconButton(
+              icon: AelIcons.edit,
+              size: 36,
+              iconSize: 16,
+              backgroundColor: colors.tonalTileBg,
+              iconColor: colors.textPrimary,
+              elevated: false,
+              tooltip: '修改智云课程绑定',
+              onPressed: () => _showBindDialog(context, info.courseId!),
+            ),
+          ],
+        );
       },
     );
   }
 }
 
 class CoursewareDownloadCard extends StatelessWidget {
+  final Period? period;
   final Course course;
   final String? semesterName;
   final String? preferredHalfTag;
 
   const CoursewareDownloadCard({
+    this.period,
     super.key,
     required this.course,
     this.semesterName,
@@ -1608,6 +1650,7 @@ class CoursewareDownloadCard extends StatelessWidget {
     await Navigator.of(context, rootNavigator: true).push(
       CupertinoPageRoute<void>(
         builder: (_) => CoursewareBatchPage(
+          period: period,
           course: course,
           semesterName: semesterName,
           preferredHalfTag: preferredHalfTag,
@@ -1617,19 +1660,11 @@ class CoursewareDownloadCard extends StatelessWidget {
   }
 
   Future<void> _showZhiyunSubtitleBatchDialog(BuildContext context) async {
-    final cid = ZhiyunService.getKnownCourseId(
-      course.name,
-      courseCode: course.id,
-      teacher: course.teacher,
-      course: course,
-      semesterName: semesterName,
-      preferredHalfTag: preferredHalfTag,
-    );
     await Navigator.of(context, rootNavigator: true).push(
       CupertinoPageRoute<void>(
         builder: (_) => ZhiyunResourceBatchPage(
           course: course,
-          initialCourseId: cid,
+          period: period,
           semesterName: semesterName,
           preferredHalfTag: preferredHalfTag,
           mode: ZhiyunResourceBatchMode.subtitles,
@@ -1639,19 +1674,11 @@ class CoursewareDownloadCard extends StatelessWidget {
   }
 
   Future<void> _showZhiyunPptBatchDialog(BuildContext context) async {
-    final cid = ZhiyunService.getKnownCourseId(
-      course.name,
-      courseCode: course.id,
-      teacher: course.teacher,
-      course: course,
-      semesterName: semesterName,
-      preferredHalfTag: preferredHalfTag,
-    );
     await Navigator.of(context, rootNavigator: true).push(
       CupertinoPageRoute<void>(
         builder: (_) => ZhiyunResourceBatchPage(
           course: course,
-          initialCourseId: cid,
+          period: period,
           semesterName: semesterName,
           preferredHalfTag: preferredHalfTag,
           mode: ZhiyunResourceBatchMode.pptSlides,

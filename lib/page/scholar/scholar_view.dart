@@ -246,6 +246,8 @@ class ScholarPage extends StatelessWidget {
                           CupertinoPageRoute(
                             builder: (context) => CourseListPage(
                               initialSemesterName: semester.name,
+                              selectedName:
+                                  _scholarController.selectedSemesterName,
                             ),
                             title: '课程',
                           ),
@@ -299,8 +301,10 @@ class ScholarPage extends StatelessWidget {
                         Navigator.of(context, rootNavigator: true).push(
                           CupertinoPageRoute(
                             builder: (context) => CourseSchedulePage(
-                              '${semester.name} ${semester.firstHalfName}',
+                              semester.name,
                               true,
+                              selectedName:
+                                  _scholarController.selectedSemesterName,
                             ),
                             title: '${semester.name} ${semester.firstHalfName}',
                           ),
@@ -318,8 +322,10 @@ class ScholarPage extends StatelessWidget {
                         Navigator.of(context, rootNavigator: true).push(
                           CupertinoPageRoute(
                             builder: (context) => CourseSchedulePage(
-                              '${semester.name} ${semester.secondHalfName}',
+                              semester.name,
                               false,
+                              selectedName:
+                                  _scholarController.selectedSemesterName,
                             ),
                             title:
                                 '${semester.name} ${semester.secondHalfName}',
@@ -570,16 +576,18 @@ class ScholarPage extends StatelessWidget {
                                     _scholarController.semesters[index];
                                 return Obx(() {
                                   final selected =
-                                      _scholarController.semesterIndex.value ==
-                                      index;
+                                      _scholarController
+                                          .selectedSemester
+                                          .name ==
+                                      semester.name;
                                   return AelPressable(
                                     feedbackType: MiuixPressFeedbackType.sink,
                                     shape: AelShapes.squircle(AelRadius.pill),
                                     onPressed: () {
-                                      _scholarController.semesterIndex.value =
-                                          index;
-                                      _scholarController.semesterIndex
-                                          .refresh();
+                                      _scholarController
+                                              .selectedSemesterName
+                                              .value =
+                                          semester.name;
                                     },
                                     child: AnimatedContainer(
                                       duration: AelDurations.fast,

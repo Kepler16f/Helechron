@@ -103,18 +103,29 @@ class Scholar {
     return semesters.fold(<Period>[], (p, e) => p + e.periods);
   }
 
+  Semester semesterNamed(String? name) =>
+      semesters.firstWhere((s) => s.name == name, orElse: () => thisSemester);
+
   Semester get thisSemester {
-    if (semesters.length > 1) {
-      if (semesters[1].periods.last.endTime.isAfter(
-        DateTime.now().subtract(const Duration(days: 14)),
-      )) {
-        return semesters[1];
-      } else {
-        return semesters[0];
+    if (semesters.isEmpty) return Semester('未刷新');
+    final now = DateTime.now();
+    // 预排课会插到列表头部，也可能没有任何节次。优先真实校历，
+    // 未加载校历时 firstDay/lastDay 都退化为 now，不能据此选中预排课。
+    for (final sem in semesters) {
+      final first = sem.firstDay;
+      final last = sem.lastDay;
+      if (last.difference(first).inDays > 0 &&
+          !now.isBefore(first) &&
+          now.isBefore(last.add(const Duration(days: 15)))) {
+        return sem;
       }
-    } else {
-      return semesters.isEmpty ? Semester('未刷新') : semesters.first;
     }
+    final year = now.month >= 9 ? now.year : now.year - 1;
+    final term = now.month >= 2 && now.month <= 8 ? '春夏' : '秋冬';
+    return semesters.firstWhere(
+      (s) => s.name == '$year-${year + 1}$term',
+      orElse: () => semesters.first,
+    );
   }
 
   bool get isNearExamWeek {
