@@ -21,12 +21,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: "3.47.x"
-          channel: stable
-          cache: true
+      - name: Set up Flutter (Windows ARM64)
+        shell: pwsh
+        run: |
+          $flutterDir = Join-Path $env:RUNNER_TEMP "flutter"
+          git clone --branch 3.47.9 --depth 1 https://github.com/flutter/flutter.git $flutterDir
+          "$flutterDir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          $env:PATH = "$flutterDir\bin;$env:PATH"
+          flutter --version
 
       - name: Enable Windows desktop
         run: flutter config --enable-windows-desktop

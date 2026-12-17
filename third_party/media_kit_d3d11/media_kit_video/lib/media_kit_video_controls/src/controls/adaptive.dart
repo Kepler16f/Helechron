@@ -14,14 +14,10 @@ import 'package:media_kit_video/media_kit_video.dart';
 ///
 /// {@endtemplate}
 Widget AdaptiveVideoControls(VideoState state) {
-  switch (defaultTargetPlatform) {
-    case TargetPlatform.android:
-    case TargetPlatform.iOS:
-    case TargetPlatform.fuchsia:
-      return MaterialVideoControls(state);
-    case TargetPlatform.macOS:
-    case TargetPlatform.windows:
-    case TargetPlatform.linux:
-      return MaterialDesktopVideoControls(state);
+  if (defaultTargetPlatform == TargetPlatform.macOS ||
+      defaultTargetPlatform == TargetPlatform.windows ||
+      defaultTargetPlatform == TargetPlatform.linux) {
+    return MaterialDesktopVideoControls(state);
   }
+  return MaterialVideoControls(state);
 }
