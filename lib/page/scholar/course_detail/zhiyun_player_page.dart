@@ -17,6 +17,7 @@ import 'package:celechron/http/zjuServices/network_defense.dart';
 import 'package:celechron/design/app_notification.dart';
 import 'package:celechron/model/course.dart';
 import 'package:celechron/model/period.dart';
+import 'package:celechron/page/scholar/course_detail/zhiyun_desktop_player.dart';
 import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/services/ohos_native_service.dart';
 import 'package:celechron/services/zhiyun_service.dart';
@@ -76,12 +77,14 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
   int _androidInlineRevision = 0;
   bool _openingAndroidFullscreen = false;
   bool _ohosPipActive = false;
+  final ZhiyunDesktopPlayerController _desktopPlayerController =
+      ZhiyunDesktopPlayerController();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (!PlatformFeatures.usesFlutterPlugins) {
+    if (PlatformFeatures.isOhos) {
       OhosNativeService.instance.installInAppVideoClosedHandler(
         _handleOhosInlineClosed,
       );
@@ -158,7 +161,7 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
   @override
   void didChangeMetrics() {
     super.didChangeMetrics();
-    if (_inlinePlayerActive && !PlatformFeatures.usesFlutterPlugins) {
+    if (_inlinePlayerActive && PlatformFeatures.isOhos) {
       _scheduleSyncOhosInlineBounds();
     }
   }
@@ -168,7 +171,8 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
     WidgetsBinding.instance.removeObserver(this);
     _androidInlineChannel?.setMethodCallHandler(null);
     _androidInlineChannel = null;
-    if (!PlatformFeatures.usesFlutterPlugins) {
+    _desktopPlayerController.dispose();
+    if (PlatformFeatures.isOhos) {
       OhosNativeService.instance.installInAppVideoClosedHandler(null);
       OhosNativeService.instance.installInAppVideoPipHandler(null);
       if (_inlinePlayerActive) {
@@ -207,10 +211,9 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
   }
 
   void _scheduleSyncOhosInlineBounds() {
+    if (!PlatformFeatures.isOhos) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          !_inlinePlayerActive ||
-          PlatformFeatures.usesFlutterPlugins) {
+      if (!mounted || !_inlinePlayerActive || !PlatformFeatures.isOhos) {
         return;
       }
       final rect = _measureInlineSlotRect();
@@ -655,7 +658,9 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
           .toList();
       final playerTitle = '${widget.courseName} · $_currentTitle';
       final useInlineCard =
-          Platform.isAndroid || !PlatformFeatures.usesFlutterPlugins;
+          PlatformFeatures.isDesktop ||
+          Platform.isAndroid ||
+          PlatformFeatures.isOhos;
 
       if (useInlineCard) {
         final payload = <String, dynamic>{
@@ -676,6 +681,9 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
             _inlinePlayerActive = true;
             _lastOhosInlineBounds = null;
           });
+        }
+        if (PlatformFeatures.isDesktop) {
+          return;
         }
         await WidgetsBinding.instance.endOfFrame;
         if (!mounted || !_inlinePlayerActive) return;
@@ -1301,7 +1309,7 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
     );
   }
 
-  Widget _buildTranscriptView(BuildContext context) {
+  List<Widget> _buildTranscriptSlivers(BuildContext context) {
     final colors = AelTheme.colorsOf(context);
     final filtered = _searchKeyword.trim().isEmpty
         ? _transcript
@@ -1311,10 +1319,12 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
                     s.text.toLowerCase().contains(_searchKeyword.toLowerCase()),
               )
               .toList();
+    final canSeek =
+        PlatformFeatures.isDesktop && _inlinePlayerActive && !_isLiveMode;
 
-    return Column(
-      children: [
-        Padding(
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
           padding: const EdgeInsets.symmetric(
             horizontal: AelSpacing.lg,
             vertical: 6,
@@ -1369,72 +1379,66 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
             ],
           ),
         ),
-        if (filtered.isEmpty)
-          Padding(
+      ),
+      if (filtered.isEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
             padding: const EdgeInsets.all(AelSpacing.lg),
             child: AelEmptyState(
               icon: AelIcons.search,
               title: _transcript.isEmpty ? '该课节暂无语音转写字幕' : '未找到匹配的转写内容',
             ),
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AelSpacing.lg,
-              vertical: 6,
-            ),
-            child: AelSectionCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: filtered
-                    .map(
-                      (seg) => Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 5),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            DecoratedBox(
-                              decoration: ShapeDecoration(
-                                color: colors.primaryContainer,
-                                shape: AelShapes.squircle(AelRadius.pill),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                child: Text(
-                                  seg.timeLabel,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontFamily: 'monospace',
-                                    fontWeight: FontWeight.w600,
-                                    height: 1.2,
-                                    color: colors.onPrimaryContainer,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: AelSpacing.sm),
-                            Expanded(
-                              child: SelectableText(
-                                seg.text,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: colors.textPrimary,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                    .toList(),
-              ),
-            ),
           ),
-      ],
-    );
+        )
+      else
+        // 使用 SliverList.builder 按需虚拟化渲染，每行仅在自身高亮状态变化时局部刷新，
+        // 避免上千条字幕随视频播放每帧全量重建拖垮桌面帧率。
+        SliverPadding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AelSpacing.lg,
+            vertical: 6,
+          ),
+          sliver: SliverList.builder(
+            itemCount: filtered.length,
+            itemBuilder: (context, index) {
+              final seg = filtered[index];
+              final isFirst = index == 0;
+              final isLast = index == filtered.length - 1;
+              return DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.cardBg,
+                  borderRadius: BorderRadius.vertical(
+                    top: isFirst
+                        ? const Radius.circular(AelRadius.card)
+                        : Radius.zero,
+                    bottom: isLast
+                        ? const Radius.circular(AelRadius.card)
+                        : Radius.zero,
+                  ),
+                ),
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    AelSpacing.md,
+                    isFirst ? AelSpacing.md : 4,
+                    AelSpacing.md,
+                    isLast ? AelSpacing.md : 4,
+                  ),
+                  child: _TranscriptSegmentRow(
+                    seg: seg,
+                    canSeek: canSeek,
+                    positionSeconds: _desktopPlayerController.positionSeconds,
+                    onSeek: canSeek
+                        ? () => _desktopPlayerController.seekTo(
+                            Duration(seconds: seg.beginSec),
+                          )
+                        : null,
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+    ];
   }
 
   Widget _buildInlineTopBar(BuildContext context) {
@@ -1518,7 +1522,41 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
   Widget _buildInlinePlayerCard(BuildContext context) {
     final colors = AelTheme.colorsOf(context);
     Widget inner;
-    if (Platform.isAndroid && _inlinePayload != null) {
+    if (PlatformFeatures.isDesktop && _inlinePayload != null) {
+      final p = _inlinePayload!;
+      final rawStreams = p['streams'];
+      final streamsList = rawStreams is List
+          ? rawStreams
+                .whereType<Map>()
+                .map(
+                  (m) => {
+                    'label': m['label']?.toString() ?? '',
+                    'url': m['url']?.toString() ?? '',
+                  },
+                )
+                .toList()
+          : const <Map<String, String>>[];
+      inner = ZhiyunDesktopPlayer(
+        key: ValueKey('zhiyun-desktop-${p['url']}-${p['preferWeb']}'),
+        url: p['url']?.toString() ?? '',
+        title: p['title']?.toString() ?? _currentTitle,
+        streams: streamsList,
+        initialStreamIndex:
+            (p['initialStreamIndex'] as num?)?.toInt() ?? _selectedStreamIndex,
+        livingroomUrl: p['livingroomUrl']?.toString(),
+        token: p['token']?.toString(),
+        ssoCookie: p['ssoCookie']?.toString(),
+        zhiyunCookies: p['zhiyunCookies']?.toString(),
+        isLive: p['isLive'] == true,
+        preferWeb: p['preferWeb'] == true,
+        controller: _desktopPlayerController,
+        onStreamChanged: (idx) {
+          if (mounted && idx >= 0 && idx < _streams.length) {
+            setState(() => _selectedStreamIndex = idx);
+          }
+        },
+      );
+    } else if (Platform.isAndroid && _inlinePayload != null) {
       inner = AndroidView(
         key: ValueKey('zhiyun-inline-$_androidInlineRevision'),
         viewType: 'helechron/zhiyun_inline_player',
@@ -1604,11 +1642,10 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
         );
         final resourceScroll = CustomScrollView(
           slivers: [
-            SliverToBoxAdapter(
-              child: _tabIndex == 0
-                  ? _buildSlidesView(context)
-                  : _buildTranscriptView(context),
-            ),
+            if (_tabIndex == 0)
+              SliverToBoxAdapter(child: _buildSlidesView(context))
+            else
+              ..._buildTranscriptSlivers(context),
             const SliverToBoxAdapter(child: NativeBottomBarSpacer()),
           ],
         );
@@ -1744,17 +1781,128 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
                   ),
                 ),
                 SliverToBoxAdapter(child: segmentWidget),
-                SliverToBoxAdapter(
-                  child: _tabIndex == 0
-                      ? _buildSlidesView(context)
-                      : _buildTranscriptView(context),
-                ),
+                if (_tabIndex == 0)
+                  SliverToBoxAdapter(child: _buildSlidesView(context))
+                else
+                  ..._buildTranscriptSlivers(context),
                 const SliverToBoxAdapter(child: NativeBottomBarSpacer()),
               ],
             ),
           ),
         );
       },
+    );
+  }
+}
+
+class _TranscriptSegmentRow extends StatefulWidget {
+  const _TranscriptSegmentRow({
+    required this.seg,
+    required this.canSeek,
+    required this.positionSeconds,
+    this.onSeek,
+  });
+
+  final ZhiyunTranscriptSegment seg;
+  final bool canSeek;
+  final ValueNotifier<int> positionSeconds;
+  final VoidCallback? onSeek;
+
+  @override
+  State<_TranscriptSegmentRow> createState() => _TranscriptSegmentRowState();
+}
+
+class _TranscriptSegmentRowState extends State<_TranscriptSegmentRow> {
+  bool _isCurrent = false;
+
+  bool _computeIsCurrent(int playSec) {
+    if (!widget.canSeek) return false;
+    final end = widget.seg.endSec > widget.seg.beginSec
+        ? widget.seg.endSec
+        : widget.seg.beginSec + 5;
+    return playSec >= widget.seg.beginSec && playSec <= end;
+  }
+
+  void _onPositionChanged() {
+    final next = _computeIsCurrent(widget.positionSeconds.value);
+    if (next != _isCurrent && mounted) {
+      setState(() => _isCurrent = next);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _isCurrent = _computeIsCurrent(widget.positionSeconds.value);
+    widget.positionSeconds.addListener(_onPositionChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _TranscriptSegmentRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.positionSeconds != widget.positionSeconds) {
+      oldWidget.positionSeconds.removeListener(_onPositionChanged);
+      widget.positionSeconds.addListener(_onPositionChanged);
+    }
+    _isCurrent = _computeIsCurrent(widget.positionSeconds.value);
+  }
+
+  @override
+  void dispose() {
+    widget.positionSeconds.removeListener(_onPositionChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AelTheme.colorsOf(context);
+    final badge = DecoratedBox(
+      decoration: ShapeDecoration(
+        color: _isCurrent ? colors.primary : colors.primaryContainer,
+        shape: AelShapes.squircle(AelRadius.pill),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Text(
+          widget.seg.timeLabel,
+          style: TextStyle(
+            fontSize: 11,
+            fontFamily: 'monospace',
+            fontWeight: FontWeight.w600,
+            height: 1.2,
+            color: _isCurrent ? colors.onPrimary : colors.onPrimaryContainer,
+          ),
+        ),
+      ),
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.canSeek && widget.onSeek != null)
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: widget.onSeek,
+              child: Tooltip(
+                message: '跳转到 ${widget.seg.timeLabel}',
+                child: badge,
+              ),
+            ),
+          )
+        else
+          badge,
+        const SizedBox(width: AelSpacing.sm),
+        Expanded(
+          child: SelectableText(
+            widget.seg.text,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: _isCurrent ? FontWeight.w600 : FontWeight.w400,
+              color: _isCurrent ? colors.primary : colors.textPrimary,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

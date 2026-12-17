@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'package:celechron/services/desktop_native_service.dart';
+import 'package:celechron/services/desktop_tray_service.dart';
 import 'package:celechron/services/mobile_native_service.dart';
 import 'package:celechron/utils/platform_features.dart';
 
@@ -31,6 +33,7 @@ class OhosNativeService {
 
   /// 检查日历权限
   Future<bool> checkCalendarPermission() async {
+    if (PlatformFeatures.isDesktop) return false;
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.checkCalendarPermission();
     }
@@ -49,6 +52,7 @@ class OhosNativeService {
 
   /// 请求日历权限
   Future<bool> requestCalendarPermission() async {
+    if (PlatformFeatures.isDesktop) return false;
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.requestCalendarPermission();
     }
@@ -74,6 +78,10 @@ class OhosNativeService {
     int reminderMinutes = 15,
     bool useAlarm = false,
   }) async {
+    if (PlatformFeatures.isDesktop) {
+      lastCalendarError = '桌面端请使用导出 iCal (.ics) 导入系统日历';
+      return 0;
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       final count = await MobileNativeService.instance.syncCalendarEvents(
         events,
@@ -104,6 +112,7 @@ class OhosNativeService {
 
   /// 清除已同步的日历事件
   Future<int> clearCalendarEvents() async {
+    if (PlatformFeatures.isDesktop) return 0;
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.clearCalendarEvents();
     }
@@ -120,6 +129,7 @@ class OhosNativeService {
 
   /// 检查是否存在已同步的 Helechron 日历
   Future<bool> hasSyncedCalendar() async {
+    if (PlatformFeatures.isDesktop) return false;
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.hasSyncedCalendar();
     }
@@ -168,6 +178,9 @@ class OhosNativeService {
 
   /// 请求通知权限
   Future<bool> requestNotificationPermission() async {
+    if (PlatformFeatures.isDesktop) {
+      return DesktopNativeService.instance.requestNotificationPermission();
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.requestNotificationPermission();
     }
@@ -187,6 +200,9 @@ class OhosNativeService {
 
   /// 检查是否拥有通知权限
   Future<bool> isNotificationEnabled() async {
+    if (PlatformFeatures.isDesktop) {
+      return DesktopNativeService.instance.isNotificationEnabled();
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.isNotificationEnabled();
     }
@@ -209,6 +225,15 @@ class OhosNativeService {
     String? additionalText,
     AelNotificationChannel channel = AelNotificationChannel.general,
   }) async {
+    if (PlatformFeatures.isDesktop) {
+      return DesktopNativeService.instance.showNotification(
+        id: id,
+        title: title,
+        text: text,
+        additionalText: additionalText,
+        channel: channel,
+      );
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.showNotification(
         id: id,
@@ -237,6 +262,9 @@ class OhosNativeService {
 
   /// 取消特定通知
   Future<bool> cancelNotification(int id) async {
+    if (PlatformFeatures.isDesktop) {
+      return DesktopNativeService.instance.cancelNotification(id);
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.cancelNotification(id);
     }
@@ -255,6 +283,9 @@ class OhosNativeService {
 
   /// 取消所有通知
   Future<bool> cancelAllNotifications() async {
+    if (PlatformFeatures.isDesktop) {
+      return DesktopNativeService.instance.cancelAllNotifications();
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.cancelAllNotifications();
     }
@@ -275,6 +306,7 @@ class OhosNativeService {
 
   /// 向原生写入小组件数据（通用键值）
   Future<void> setWidgetData(String key, String value) async {
+    if (PlatformFeatures.isDesktop) return;
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.setWidgetData(key, value);
     }
@@ -295,6 +327,7 @@ class OhosNativeService {
     required String code,
     String displayName = '付款码',
   }) async {
+    if (PlatformFeatures.isDesktop) return;
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.updatePaymentCodeWidget(
         code: code,
@@ -322,6 +355,7 @@ class OhosNativeService {
     String? password,
     bool clear = false,
   }) async {
+    if (PlatformFeatures.isDesktop) return;
     try {
       await _channel.invokeMethod('setPaymentCredentials', {
         'synjonesAuth': synjonesAuth,
@@ -348,6 +382,10 @@ class OhosNativeService {
     required String coursesJson,
     required int leadWindowMinutes,
   }) async {
+    if (PlatformFeatures.isDesktop) {
+      await DesktopTrayService.instance.refreshMenu();
+      return;
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.updateCourseWidget(
         coursesJson: coursesJson,
@@ -380,6 +418,7 @@ class OhosNativeService {
     int materialLevel = 10,
     String? primaryColorHex,
   }) async {
+    if (PlatformFeatures.isDesktop) return;
     try {
       await _channel.invokeMethod('setBottomBarStyle', {
         'floating': floating,
@@ -394,6 +433,7 @@ class OhosNativeService {
 
   /// 通知原生侧当前选中 Tab
   Future<void> setCurrentTab(int index) async {
+    if (PlatformFeatures.isDesktop) return;
     try {
       await _channel.invokeMethod('setCurrentTab', {'index': index});
     } on PlatformException catch (e) {
@@ -404,6 +444,7 @@ class OhosNativeService {
   /// 显示/隐藏原生底栏（弹出 Flutter 模态窗口时隐藏，避免遮挡弹窗）
   Future<void> setBottomBarVisible(bool visible) async {
     bottomBarVisibleNotifier.value = visible;
+    if (PlatformFeatures.isDesktop) return;
     try {
       await _channel.invokeMethod('setBottomBarVisible', {'visible': visible});
     } on PlatformException catch (e) {
@@ -417,6 +458,11 @@ class OhosNativeService {
   /// 返回 {name, content}；用户取消、通道不可用或读取失败时返回 null。
   /// 选择器由系统授予临时读取授权，无需额外存储权限。
   Future<Map<String, String>?> pickTextFile() async {
+    if (PlatformFeatures.isDesktop) {
+      final res = await DesktopNativeService.instance.pickTextFile();
+      lastFilePickError = DesktopNativeService.instance.lastFilePickError;
+      return res;
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.pickTextFile();
     }
@@ -445,6 +491,13 @@ class OhosNativeService {
   /// 返回包含 {'name': String, 'size': int, 'bytes': Uint8List} 的 Map；
   /// 用户取消、通道不可用或选择失败时返回 null。
   Future<Map<String, dynamic>?> pickAnyFile() async {
+    if (PlatformFeatures.isDesktop) {
+      final list = await DesktopNativeService.instance.pickAnyFiles(
+        maxCount: 1,
+      );
+      lastFilePickError = DesktopNativeService.instance.lastFilePickError;
+      return list.isEmpty ? null : list.first;
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       final list = await MobileNativeService.instance.pickAnyFiles(maxCount: 1);
       return list.isEmpty ? null : list.first;
@@ -475,6 +528,13 @@ class OhosNativeService {
   /// 返回包含 [{'name': String, 'size': int, 'bytes': Uint8List}, ...] 的列表；
   /// 用户取消、通道不可用或选择失败时返回空列表 []。
   Future<List<Map<String, dynamic>>> pickAnyFiles({int maxCount = 10}) async {
+    if (PlatformFeatures.isDesktop) {
+      final list = await DesktopNativeService.instance.pickAnyFiles(
+        maxCount: maxCount,
+      );
+      lastFilePickError = DesktopNativeService.instance.lastFilePickError;
+      return list;
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.pickAnyFiles(maxCount: maxCount);
     }
@@ -520,6 +580,11 @@ class OhosNativeService {
   /// 选择一个目录用于保存课件下载文件
   Future<String?> pickDirectory() async {
     lastFilePickError = null;
+    if (PlatformFeatures.isDesktop) {
+      final picked = await DesktopNativeService.instance.pickDirectory();
+      lastFilePickError = DesktopNativeService.instance.lastFilePickError;
+      return picked;
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       final picked = await MobileNativeService.instance.pickDirectory();
       lastFilePickError = MobileNativeService.instance.lastFilePickError;
@@ -552,6 +617,16 @@ class OhosNativeService {
     String fileName, {
     String? mimeType,
   }) async {
+    if (PlatformFeatures.isDesktop) {
+      final res = await DesktopNativeService.instance.copyFileToDirectory(
+        sourcePath,
+        targetDir,
+        fileName,
+        mimeType: mimeType,
+      );
+      lastFilePickError = DesktopNativeService.instance.lastFilePickError;
+      return res;
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.copyFileToDirectory(
         sourcePath,
@@ -591,6 +666,13 @@ class OhosNativeService {
     String? mimeType,
     String? title,
   }) async {
+    if (PlatformFeatures.isDesktop) {
+      return DesktopNativeService.instance.openFileWithSystem(
+        filePath,
+        mimeType: mimeType,
+        title: title,
+      );
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.openFileWithSystem(
         filePath,
@@ -621,6 +703,9 @@ class OhosNativeService {
     String? text,
   }) async {
     if (filePaths.isEmpty) return false;
+    if (PlatformFeatures.isDesktop) {
+      return DesktopNativeService.instance.revealInFileManager(filePaths.first);
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.shareFiles(
         filePaths,
@@ -648,6 +733,9 @@ class OhosNativeService {
   /// 检查已保存文件是否存在（true=存在，false=明确已删除，null=外部受限目录无法判定）
   Future<bool?> checkSavedFileExists(String filePath) async {
     if (filePath.isEmpty) return false;
+    if (PlatformFeatures.isDesktop) {
+      return DesktopNativeService.instance.checkSavedFileExists(filePath);
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.checkSavedFileExists(filePath);
     }
@@ -665,6 +753,12 @@ class OhosNativeService {
   /// 通过原生文件通道把外部已保存文件复制到分享缓存路径
   Future<bool> copySavedFileToCache(String filePath, String destPath) async {
     if (filePath.isEmpty || destPath.isEmpty) return false;
+    if (PlatformFeatures.isDesktop) {
+      return DesktopNativeService.instance.copySavedFileToCache(
+        filePath,
+        destPath,
+      );
+    }
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.copySavedFileToCache(
         filePath,
@@ -918,6 +1012,7 @@ class OhosNativeService {
 
   /// 领取冷启动时由小组件传入的待处理路由。
   Future<String?> consumePendingRoute() async {
+    if (PlatformFeatures.isDesktop) return null;
     if (PlatformFeatures.usesFlutterPlugins) {
       return MobileNativeService.instance.consumePendingRoute();
     }
@@ -937,6 +1032,10 @@ class OhosNativeService {
 
   /// 请求原生端退出应用（关闭 Ability 并退回桌面）。
   Future<void> exitApp() async {
+    if (PlatformFeatures.isDesktop) {
+      await DesktopNativeService.instance.exitApp();
+      return;
+    }
     try {
       await _channel.invokeMethod('exitApp');
     } on PlatformException catch (e) {

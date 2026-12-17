@@ -9,7 +9,9 @@ import 'package:celechron/database/database_helper.dart';
 import 'package:celechron/design/components/ael_components.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
+import 'package:celechron/services/desktop_native_service.dart';
 import 'package:celechron/services/mobile_native_service.dart';
+import 'package:celechron/utils/platform_features.dart';
 import 'package:celechron/worker/fuse.dart';
 
 /// 远程 Release 信息模型
@@ -23,6 +25,9 @@ class ReleaseInfo {
   final String? apkDownloadUrl;
   final String? ipaDownloadUrl;
   final String? hapDownloadUrl;
+  final String? desktopDownloadUrl;
+  final String? desktopAssetName;
+  final int? desktopAssetSize;
   final int? apkSize;
   final String? publishedAt;
   final bool isPrerelease;
@@ -38,6 +43,9 @@ class ReleaseInfo {
     this.apkDownloadUrl,
     this.ipaDownloadUrl,
     this.hapDownloadUrl,
+    this.desktopDownloadUrl,
+    this.desktopAssetName,
+    this.desktopAssetSize,
     this.apkSize,
     this.publishedAt,
     this.isPrerelease = false,
@@ -126,19 +134,43 @@ class UpdateService {
       String? ipaUrl;
       String? hapUrl;
       int? apkSize;
+      String? desktopUrl;
+      String? desktopName;
+      int? desktopSize;
 
+      final isArm64 = _isCurrentCpuArm64();
       final assets = data['assets'] as List? ?? [];
       for (final a in assets) {
         if (a is Map) {
-          final name = (a['name']?.toString() ?? '').toLowerCase();
+          final rawName = a['name']?.toString() ?? '';
+          final name = rawName.toLowerCase();
           final downloadUrl = a['browser_download_url']?.toString();
+          final size = a['size'] as int?;
           if (name.endsWith('.apk')) {
             apkUrl = downloadUrl;
-            apkSize = a['size'] as int?;
+            apkSize = size;
           } else if (name.endsWith('.ipa')) {
             ipaUrl = downloadUrl;
           } else if (name.endsWith('.hap')) {
             hapUrl = downloadUrl;
+          } else if (PlatformFeatures.isWindows &&
+              _matchesWindowsAsset(name, isArm64: isArm64)) {
+            if (desktopUrl == null || name.endsWith('.exe')) {
+              desktopUrl = downloadUrl;
+              desktopName = rawName;
+              desktopSize = size;
+            }
+          } else if (PlatformFeatures.isMacOS && name.endsWith('.dmg')) {
+            desktopUrl = downloadUrl;
+            desktopName = rawName;
+            desktopSize = size;
+          } else if (PlatformFeatures.isLinux &&
+              _matchesLinuxAsset(name, isArm64: isArm64)) {
+            if (desktopUrl == null || name.endsWith('.appimage')) {
+              desktopUrl = downloadUrl;
+              desktopName = rawName;
+              desktopSize = size;
+            }
           }
         }
       }
@@ -164,6 +196,9 @@ class UpdateService {
         apkDownloadUrl: apkUrl,
         ipaDownloadUrl: ipaUrl,
         hapDownloadUrl: hapUrl,
+        desktopDownloadUrl: desktopUrl,
+        desktopAssetName: desktopName,
+        desktopAssetSize: desktopSize,
         apkSize: apkSize,
         publishedAt: publishedAt,
         isPrerelease: isPrerelease,
@@ -200,16 +235,49 @@ class UpdateService {
     return false;
   }
 
-  /// 下载 APK 文件至应用临时缓存区
-  Future<File?> downloadApk(
+  static bool _isCurrentCpuArm64() {
+    final ver = Platform.version.toLowerCase();
+    final envArch =
+        (Platform.environment['PROCESSOR_ARCHITECTURE'] ?? '').toLowerCase();
+    return ver.contains('arm64') ||
+        ver.contains('aarch64') ||
+        envArch.contains('arm64');
+  }
+
+  static bool _matchesWindowsAsset(String lowerName, {required bool isArm64}) {
+    if (!lowerName.contains('windows') && !lowerName.contains('win')) {
+      return false;
+    }
+    if (!lowerName.endsWith('.exe') && !lowerName.endsWith('.zip')) {
+      return false;
+    }
+    final assetIsArm = lowerName.contains('arm64') || lowerName.contains('woa');
+    return isArm64 ? assetIsArm : !assetIsArm;
+  }
+
+  static bool _matchesLinuxAsset(String lowerName, {required bool isArm64}) {
+    if (!lowerName.contains('linux')) return false;
+    if (!lowerName.endsWith('.appimage') && !lowerName.endsWith('.tar.gz')) {
+      return false;
+    }
+    final assetIsArm =
+        lowerName.contains('arm64') || lowerName.contains('aarch64');
+    return isArm64 ? assetIsArm : !assetIsArm;
+  }
+
+  /// 下载更新安装包至临时缓存目录
+  Future<File?> downloadPackage(
     String url, {
+    required String fileName,
     void Function(int received, int total)? onProgress,
   }) async {
     try {
       final tempDir = await getTemporaryDirectory();
-      final apkFile = File('${tempDir.path}/Helechron_update.apk');
-      if (await apkFile.exists()) {
-        await apkFile.delete();
+      final outFile = File(
+        '${tempDir.path}${Platform.pathSeparator}$fileName',
+      );
+      if (await outFile.exists()) {
+        await outFile.delete();
       }
 
       final request = await _httpClient.getUrl(Uri.parse(url));
@@ -223,7 +291,7 @@ class UpdateService {
       final total = response.contentLength;
       var received = 0;
 
-      final sink = apkFile.openWrite();
+      final sink = outFile.openWrite();
       await response.listen((chunk) {
         sink.add(chunk);
         received += chunk.length;
@@ -235,12 +303,22 @@ class UpdateService {
       await sink.flush();
       await sink.close();
 
-      return apkFile;
+      return outFile;
     } catch (e) {
-      debugPrint('下载 APK 失败: $e');
+      debugPrint('下载更新包失败: $e');
       return null;
     }
   }
+
+  /// 下载 APK 文件至应用临时缓存区
+  Future<File?> downloadApk(
+    String url, {
+    void Function(int received, int total)? onProgress,
+  }) => downloadPackage(
+    url,
+    fileName: 'Helechron_update.apk',
+    onProgress: onProgress,
+  );
 
   /// 调用 Android 系统包安装器执行 APK 安装
   Future<bool> installApk(String filePath) async {
@@ -349,6 +427,13 @@ class UpdateService {
             label: '立即更新',
             variant: AelButtonVariant.primary,
             onPressed: () => _startDownloadAndInstall(context, release),
+          )
+        else if (PlatformFeatures.isDesktop &&
+            release.desktopDownloadUrl != null)
+          AelDialogAction<void>(
+            label: '下载更新',
+            variant: AelButtonVariant.primary,
+            onPressed: () => _startDesktopDownloadAndOpen(context, release),
           )
         else
           AelDialogAction<void>(
@@ -483,6 +568,105 @@ class UpdateService {
           context: context,
           title: '下载失败',
           message: '下载更新包时遇到问题，您可选择前往 GitHub 页面手动下载。',
+          actions: [
+            const AelDialogAction<void>(
+              label: '取消',
+              variant: AelButtonVariant.tonal,
+            ),
+            AelDialogAction<void>(
+              label: '前往 GitHub',
+              variant: AelButtonVariant.primary,
+              onPressed: () => launchUrl(
+                Uri.parse(release.htmlUrl),
+                mode: LaunchMode.externalApplication,
+              ),
+            ),
+          ],
+        );
+      }
+    });
+  }
+
+  void _startDesktopDownloadAndOpen(BuildContext context, ReleaseInfo release) {
+    final url = release.desktopDownloadUrl;
+    if (url == null) return;
+    final fileName =
+        release.desktopAssetName ?? 'Helechron_${release.cleanVersion}_setup.exe';
+    final receivedBytes = 0.obs;
+    final totalBytes = (release.desktopAssetSize ?? 0).obs;
+
+    showAelDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      title: '下载桌面更新包',
+      content: Obx(() {
+        final rec = receivedBytes.value;
+        final tot = totalBytes.value;
+        final progress = tot > 0 ? (rec / tot).clamp(0.0, 1.0) : 0.0;
+        final recMb = (rec / (1024 * 1024)).toStringAsFixed(1);
+        final totMb = tot > 0 ? (tot / (1024 * 1024)).toStringAsFixed(1) : '未知';
+        return Builder(
+          builder: (progCtx) {
+            final colors = AelTheme.colorsOf(progCtx);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  fileName,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 13, color: colors.textSecondary),
+                ),
+                const SizedBox(height: AelSpacing.md),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: tot > 0 ? progress : null,
+                    backgroundColor: colors.tonalTileBg,
+                    valueColor: AlwaysStoppedAnimation<Color>(colors.primary),
+                  ),
+                ),
+                const SizedBox(height: AelSpacing.md),
+                Text(
+                  tot > 0
+                      ? '$recMb MB / $totMb MB (${(progress * 100).toStringAsFixed(0)}%)'
+                      : '$recMb MB',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12.5, color: colors.textSecondary),
+                ),
+              ],
+            );
+          },
+        );
+      }),
+      actions: const [
+        AelDialogAction<void>(label: '后台下载', variant: AelButtonVariant.tonal),
+      ],
+    );
+
+    downloadPackage(
+      url,
+      fileName: fileName,
+      onProgress: (r, t) {
+        receivedBytes.value = r;
+        totalBytes.value = t;
+      },
+    ).then((pkgFile) async {
+      if (context.mounted) {
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+      if (pkgFile != null && await pkgFile.exists()) {
+        if (fileName.toLowerCase().endsWith('.exe') ||
+            fileName.toLowerCase().endsWith('.dmg')) {
+          await DesktopNativeService.instance.openFileWithSystem(pkgFile.path);
+        } else {
+          await DesktopNativeService.instance.revealInFileManager(pkgFile.path);
+        }
+      } else if (context.mounted) {
+        showAelDialog<void>(
+          context: context,
+          title: '下载失败',
+          message: '下载桌面更新包失败，可前往 GitHub 页面手动下载。',
           actions: [
             const AelDialogAction<void>(
               label: '取消',

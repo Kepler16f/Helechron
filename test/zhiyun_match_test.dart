@@ -1085,5 +1085,165 @@ void main() {
         expect(cookieHeader, contains('tenant_code=112'));
       },
     );
+
+    test(
+      'get-course-detail 新版扁平 sub_list 数组、auto_chapter origin_sub_list 与嵌套字典全兼容解析',
+      () {
+        // 1. auto_chapter=false: sub_list 本身为数组（含 chapter 头与课节项）
+        final flatDetailData = {
+          'id': '85940',
+          'title': '线性代数（甲）',
+          'auto_chapter': false,
+          'sub_list': [
+            {'id': 'chap_1', 'type': 'chapter', 'title': '第一章'},
+            {
+              'id': '1973989',
+              'type': 'course_live',
+              'title': '2026-12-07 第3-5节',
+              'sub_status': '6',
+              'start_at': '1796608500',
+            },
+            {
+              'id': '1973990',
+              'type': 'video',
+              'title': '补充录播课',
+              'start_at': '1796694900',
+            },
+            {
+              'id': 'chap_2',
+              'type': 'chapter',
+              'title': '第二章',
+              'children': [
+                {
+                  'id': '1973991',
+                  'type': 'course_live',
+                  'title': '2026-12-14 第3-5节',
+                  'sub_content':
+                      '{"save_playback":{"contents":"https://vod.cmc.zju.edu.cn/a.m3u8"}}',
+                  'start_at': '1797213300',
+                },
+              ],
+            },
+          ],
+        };
+        final flatList = ZhiyunService.extractCatalogueItemsFromDetailData(
+          flatDetailData,
+          knownCourseId: '85940',
+        );
+        expect(flatList, hasLength(3));
+        expect(
+          flatList.map((e) => e['sub_id']),
+          containsAll(['1973989', '1973990', '1973991']),
+        );
+        expect(ZhiyunService.checkHasReplay(item: flatList[0]), isTrue);
+        expect(ZhiyunService.checkHasReplay(item: flatList[1]), isTrue);
+        expect(ZhiyunService.checkHasReplay(item: flatList[2]), isTrue);
+
+        // 2. auto_chapter=true: origin_sub_list 为课节数组 + sub_list 为嵌套年月周字典，按 sub_id 去重合并
+        final autoChapterData = {
+          'id': '85940',
+          'auto_chapter': true,
+          'origin_sub_list': [
+            {'id': 'chap_0', 'type': 'chapter', 'title': '章节头'},
+            {
+              'id': '2001001',
+              'type': 'course_live',
+              'title': '2026-12-10 第1-2节',
+              'start_at': '1796860800',
+            },
+          ],
+          'sub_list': {
+            '2026': {
+              '12': {
+                '2': [
+                  {
+                    'sub_id': '2001001',
+                    'sub_status': '6',
+                    'title': '2026-12-10 第1-2节',
+                    'start_at': '1796860800',
+                  },
+                ],
+              },
+            },
+          },
+        };
+        final mergedList = ZhiyunService.extractCatalogueItemsFromDetailData(
+          autoChapterData,
+          knownCourseId: '85940',
+        );
+        expect(mergedList, hasLength(1));
+        expect(mergedList.first['sub_id'], equals('2001001'));
+        expect(mergedList.first['sub_status'], equals('6'));
+        expect(ZhiyunService.checkHasReplay(item: mergedList.first), isTrue);
+
+        // 3. 显式 show=no 下架课节与空 save_playback 绝不误判为有回放
+        expect(
+          ZhiyunService.checkHasReplay(
+            item: {'sub_id': '9', 'sub_status': '6', 'show': 'no'},
+          ),
+          isFalse,
+        );
+        expect(
+          ZhiyunService.checkHasReplay(
+            item: {'sub_id': '10', 'save_playback': <String, dynamic>{}},
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    test('中文 preferredHalfTag 归一化与秋冬整学期课程含当月课节防误杀测试', () {
+      final hintWinterCn = ZhiyunService.inferSemesterHint(
+        courseName: '线性代数（甲）',
+        semesterName: '2026-2027秋冬',
+        preferredHalfTag: '冬',
+      );
+      expect(hintWinterCn.halfTag, equals('winter'));
+      expect(hintWinterCn.preferredYearMonths, contains('2026-12'));
+      expect(
+        ZhiyunService.scoreSemesterMatch(
+          hintWinterCn,
+          title: '线性代数（甲）',
+          termName: '2026-2027学年冬学期',
+          activeMonths: ['2026-11', '2026-12'],
+        ),
+        greaterThan(0),
+      );
+
+      // 秋冬全学期课在智云仅标注“秋学期”，但目录真实包含 12 月课节时不得被误判为学期冲突
+      final fullTermWinterDateHint = ZhiyunService.inferSemesterHint(
+        courseName: '微积分（甲）Ⅰ',
+        semesterName: '2026-2027秋冬',
+        targetDate: DateTime(2026, 12, 14, 10, 0),
+      );
+      final decCatalogue = [
+        {
+          'sub_id': '301',
+          'start_at':
+              (DateTime(2026, 9, 21, 10, 0).millisecondsSinceEpoch ~/ 1000)
+                  .toString(),
+        },
+        {
+          'sub_id': '302',
+          'start_at':
+              (DateTime(2026, 10, 19, 10, 0).millisecondsSinceEpoch ~/ 1000)
+                  .toString(),
+        },
+        {
+          'sub_id': '303',
+          'start_at':
+              (DateTime(2026, 12, 14, 10, 0).millisecondsSinceEpoch ~/ 1000)
+                  .toString(),
+        },
+      ];
+      expect(
+        ZhiyunService.isCatalogueMismatchedWithHint(
+          decCatalogue,
+          fullTermWinterDateHint,
+          meta: {'publish': '1', 'show': 'yes', 'term_name': '秋学期'},
+        ),
+        isFalse,
+      );
+    });
   });
 }

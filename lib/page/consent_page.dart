@@ -267,6 +267,10 @@ class _ConsentPageState extends State<ConsentPage> {
       return;
     }
 
+    if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
+      exit(0);
+    }
+
     if (Platform.isAndroid || Platform.operatingSystem == 'ohos') {
       await SystemNavigator.pop();
       return;

@@ -78,7 +78,10 @@ void main() {
         period: ongoingPeriod,
       );
       expect(ongoingPage.course?.name, equals('线性代数（甲）'));
-      expect(ongoingPage.preferredHalfTag, isNotNull);
+      expect(
+        ongoingPage.preferredHalfTag,
+        anyOf(equals('autumn'), equals('winter')),
+      );
 
       await tester.pumpWidget(_wrapApp(ongoingPage));
       await tester.pump();

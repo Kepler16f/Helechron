@@ -464,7 +464,9 @@ class _OptionPageState extends State<OptionPage> {
               if (hasPush)
                 _footerNote(
                   context,
-                  'Helechron 将不定期自动运行以刷新数据。请开启通知权限，且不要将 Helechron 从后台中移除。',
+                  PlatformFeatures.isDesktop
+                      ? '开启后，Helechron 在后台或系统托盘常驻期间将每 15 分钟自动检测成绩出分、DDL 与考前 1 小时提醒并弹出系统通知。'
+                      : 'Helechron 将不定期自动运行以刷新数据。请开启通知权限，且不要将 Helechron 从后台中移除。',
                 ),
             ] else ...[
               AelListRow(
@@ -549,86 +551,91 @@ class _OptionPageState extends State<OptionPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            AelListRow(
-              title: '同步到系统日历',
-              subtitle: (syncEnabled && !hasPermission)
-                  ? '缺少系统日历权限，关闭后重新打开可重新授权'
-                  : null,
-              icon: AelIcons.tabCalendar,
-              showChevron: false,
-              trailing: CupertinoAsyncSwitch(
-                value: syncEnabled,
-                onChanged: (value) async {
-                  await _optionController.toggleCalendarSync(context, value);
-                },
-              ),
-            ),
-            const SizedBox(height: 6),
-            DecoratedBox(
-              decoration: ShapeDecoration(
-                color: colors.tonalTileBg,
-                shape: AelShapes.squircle(AelRadius.tile),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '提醒方式',
-                      style: TextStyle(
-                        color: syncEnabled
-                            ? colors.textPrimary
-                            : colors.textTertiary,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    IgnorePointer(
-                      ignoring: !syncEnabled,
-                      child: Opacity(
-                        opacity: syncEnabled ? 1 : 0.45,
-                        child: AelSegmented<CalendarReminderMode>(
-                          stackedIcon: false,
-                          items: const [
-                            AelSegmentItem(
-                              value: CalendarReminderMode.notification,
-                              label: '通知提醒',
-                            ),
-                            AelSegmentItem(
-                              value: CalendarReminderMode.alarm,
-                              label: '闹钟提醒',
-                            ),
-                          ],
-                          value: _optionController.calendarReminderMode,
-                          onChanged: (value) {
-                            _optionController.setCalendarReminderMode(value);
-                          },
-                        ),
-                      ),
-                    ),
-                  ],
+            if (PlatformFeatures.hasSystemCalendarSync) ...[
+              AelListRow(
+                title: '同步到系统日历',
+                subtitle: (syncEnabled && !hasPermission)
+                    ? '缺少系统日历权限，关闭后重新打开可重新授权'
+                    : null,
+                icon: AelIcons.tabCalendar,
+                showChevron: false,
+                trailing: CupertinoAsyncSwitch(
+                  value: syncEnabled,
+                  onChanged: (value) async {
+                    await _optionController.toggleCalendarSync(context, value);
+                  },
                 ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Opacity(
-              opacity: syncEnabled ? 1 : 0.5,
-              child: AelListRow(
-                title: '课表同步选项',
-                icon: AelIcons.filter,
-                trailing: _trailingText(context, '选择学期'),
-                onTap: syncEnabled
-                    ? () {
-                        _optionController.showCalendarSyncDialog(context);
-                      }
-                    : null,
+              const SizedBox(height: 6),
+              DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: colors.tonalTileBg,
+                  shape: AelShapes.squircle(AelRadius.tile),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '提醒方式',
+                        style: TextStyle(
+                          color: syncEnabled
+                              ? colors.textPrimary
+                              : colors.textTertiary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      IgnorePointer(
+                        ignoring: !syncEnabled,
+                        child: Opacity(
+                          opacity: syncEnabled ? 1 : 0.45,
+                          child: AelSegmented<CalendarReminderMode>(
+                            stackedIcon: false,
+                            items: const [
+                              AelSegmentItem(
+                                value: CalendarReminderMode.notification,
+                                label: '通知提醒',
+                              ),
+                              AelSegmentItem(
+                                value: CalendarReminderMode.alarm,
+                                label: '闹钟提醒',
+                              ),
+                            ],
+                            value: _optionController.calendarReminderMode,
+                            onChanged: (value) {
+                              _optionController.setCalendarReminderMode(value);
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(height: 6),
+              const SizedBox(height: 6),
+              Opacity(
+                opacity: syncEnabled ? 1 : 0.5,
+                child: AelListRow(
+                  title: '课表同步选项',
+                  icon: AelIcons.filter,
+                  trailing: _trailingText(context, '选择学期'),
+                  onTap: syncEnabled
+                      ? () {
+                          _optionController.showCalendarSyncDialog(context);
+                        }
+                      : null,
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
             AelListRow(
               title: '导出为iCal文件',
+              subtitle: PlatformFeatures.isDesktop
+                  ? '导出 .ics 日历文件并导入系统日历应用'
+                  : null,
               icon: AelIcons.share,
               onTap: () => _optionController.showExportDialog(context),
             ),
@@ -773,63 +780,77 @@ class _OptionPageState extends State<OptionPage> {
             onTap: () => _showBrightnessPicker(context),
           ),
           const SizedBox(height: 6),
-          Obx(
-            () => AelSwitchTile(
-              title: '悬浮底栏',
-              subtitle: PlatformFeatures.isOhos
-                  ? '底部 Tab 栏悬停显示，胶囊形悬浮'
-                  : '底部导航栏胶囊悬浮显示，支持横向滑动切换',
-              icon: AelIcons.layers,
-              useTonalContainer: true,
-              value: _optionController.bottomBarFloating,
-              onChanged: (value) {
-                _optionController.bottomBarFloating = value;
-              },
+          if (PlatformFeatures.isDesktop) ...[
+            Obx(
+              () => AelSwitchTile(
+                title: '关闭窗口时最小化到托盘',
+                subtitle: '保持后台运行以推送成绩出分、DDL 与考前提醒，并在托盘菜单展示下节课倒计时',
+                icon: AelIcons.layers,
+                useTonalContainer: true,
+                value: _optionController.minimizeToTrayOnClose.value,
+                onChanged: (value) =>
+                    _optionController.toggleMinimizeToTrayOnClose(value),
+              ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Obx(
-            () => AelSwitchTile(
-              title: '沉浸光感',
-              subtitle: PlatformFeatures.isOhos
-                  ? '悬浮底栏背景液态玻璃光感效果'
-                  : '悬浮胶囊与透镜滑块启用液态玻璃光感材质',
-              icon: AelIcons.sparkles,
-              useTonalContainer: true,
-              value: _optionController.bottomBarImmersiveLight,
-              onChanged: _optionController.bottomBarFloating
-                  ? (value) {
-                      _optionController.bottomBarImmersiveLight = value;
-                    }
-                  : null,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Obx(
-            () => Opacity(
-              opacity: _optionController.bottomBarImmersiveLight ? 1 : 0.5,
-              child: AelListRow(
-                title: '光感强度',
+          ] else ...[
+            Obx(
+              () => AelSwitchTile(
+                title: '悬浮底栏',
                 subtitle: PlatformFeatures.isOhos
-                    ? '跟随系统策略，或手动指定材质精细度'
-                    : '自适应或手动选择液态玻璃模糊与高光细腻度',
-                icon: AelIcons.contrast,
-                trailing: _trailingText(
-                  context,
-                  _materialLevelName(_optionController.bottomBarMaterialLevel),
-                ),
-                onTap: _optionController.bottomBarImmersiveLight
-                    ? () => _showMaterialLevelPicker(context)
+                    ? '底部 Tab 栏悬停显示，胶囊形悬浮'
+                    : '底部导航栏胶囊悬浮显示，支持横向滑动切换',
+                icon: AelIcons.layers,
+                useTonalContainer: true,
+                value: _optionController.bottomBarFloating,
+                onChanged: (value) {
+                  _optionController.bottomBarFloating = value;
+                },
+              ),
+            ),
+            const SizedBox(height: 6),
+            Obx(
+              () => AelSwitchTile(
+                title: '沉浸光感',
+                subtitle: PlatformFeatures.isOhos
+                    ? '悬浮底栏背景液态玻璃光感效果'
+                    : '悬浮胶囊与透镜滑块启用液态玻璃光感材质',
+                icon: AelIcons.sparkles,
+                useTonalContainer: true,
+                value: _optionController.bottomBarImmersiveLight,
+                onChanged: _optionController.bottomBarFloating
+                    ? (value) {
+                        _optionController.bottomBarImmersiveLight = value;
+                      }
                     : null,
               ),
             ),
-          ),
-          _footerNote(
-            context,
-            PlatformFeatures.isOhos
-                ? '悬浮底栏遵循鸿蒙原生设计规范，液态玻璃沉浸光感需要 HarmonyOS 6 及以上版本。'
-                : '悬浮底栏支持在底栏上左右滑动切换标签；沉浸光感采用高斯模糊与光学镜面高光材质，可根据设备性能调节强度。',
-          ),
+            const SizedBox(height: 6),
+            Obx(
+              () => Opacity(
+                opacity: _optionController.bottomBarImmersiveLight ? 1 : 0.5,
+                child: AelListRow(
+                  title: '光感强度',
+                  subtitle: PlatformFeatures.isOhos
+                      ? '跟随系统策略，或手动指定材质精细度'
+                      : '自适应或手动选择液态玻璃模糊与高光细腻度',
+                  icon: AelIcons.contrast,
+                  trailing: _trailingText(
+                    context,
+                    _materialLevelName(_optionController.bottomBarMaterialLevel),
+                  ),
+                  onTap: _optionController.bottomBarImmersiveLight
+                      ? () => _showMaterialLevelPicker(context)
+                      : null,
+                ),
+              ),
+            ),
+            _footerNote(
+              context,
+              PlatformFeatures.isOhos
+                  ? '悬浮底栏遵循鸿蒙原生设计规范，液态玻璃沉浸光感需要 HarmonyOS 6 及以上版本。'
+                  : '悬浮底栏支持在底栏上左右滑动切换标签；沉浸光感采用高斯模糊与光学镜面高光材质，可根据设备性能调节强度。',
+            ),
+          ],
         ],
       ),
     );
@@ -858,10 +879,12 @@ class _OptionPageState extends State<OptionPage> {
       icon: AelIcons.info,
       child: Column(
         children: [
-          if (PlatformFeatures.isAndroid) ...[
+          if (PlatformFeatures.hasInAppUpdateCheck) ...[
             AelListRow(
               title: '检查更新',
-              subtitle: '支持应用内下载并自动调起安装',
+              subtitle: PlatformFeatures.isDesktop
+                  ? '自动匹配当前桌面架构更新包'
+                  : '支持应用内下载并自动调起安装',
               icon: AelIcons.download,
               trailing: _trailingText(
                 context,

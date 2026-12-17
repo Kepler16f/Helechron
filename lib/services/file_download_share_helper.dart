@@ -12,6 +12,7 @@ import 'package:celechron/design/tokens/ael_tokens.dart';
 import 'package:celechron/http/zjuServices/courses.dart';
 import 'package:celechron/model/option.dart';
 import 'package:celechron/services/ohos_native_service.dart';
+import 'package:celechron/utils/platform_features.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:get/get.dart';
 import 'package:path_provider/path_provider.dart';
@@ -209,8 +210,16 @@ class FileDownloadShareHelper {
       final custom = Get.find<Option>(tag: 'option').downloadPath.value.trim();
       if (custom.isNotEmpty) return custom;
     }
+    if (PlatformFeatures.isDesktop) {
+      try {
+        final downloads = await getDownloadsDirectory();
+        if (downloads != null) {
+          return '${downloads.path}${Platform.pathSeparator}Helechron';
+        }
+      } catch (_) {}
+    }
     final doc = await getApplicationDocumentsDirectory();
-    return '${doc.path}/courseware';
+    return '${doc.path}${Platform.pathSeparator}courseware';
   }
 
   static String formatDirShort(String dir) {
@@ -236,7 +245,7 @@ class FileDownloadShareHelper {
       context: context,
       title: title,
       message:
-          '${fileLabel != null && fileLabel.isNotEmpty ? "文件：$fileLabel\n" : ""}当前默认保存路径：\n${formatDirShort(fallbackDir)}\n\n下载完成后将自动拉起系统原生分享。',
+          '${fileLabel != null && fileLabel.isNotEmpty ? "文件：$fileLabel\n" : ""}当前默认保存路径：\n${formatDirShort(fallbackDir)}\n\n${PlatformFeatures.isDesktop ? "下载完成后将自动在文件夹中定位该文件。" : "下载完成后将自动拉起系统原生分享。"}',
       actions: const [
         AelDialogAction<String>(label: '取消', variant: AelButtonVariant.tonal),
         AelDialogAction<String>(
@@ -289,7 +298,7 @@ class FileDownloadShareHelper {
       context: context,
       title: title,
       message:
-          '${description != null && description.isNotEmpty ? "$description\n" : ""}保存路径：${formatDirShort(fallbackDir)}\n${confirmHint ?? "可自定义文件名，下载完成后自动调起原生分享："}',
+          '${description != null && description.isNotEmpty ? "$description\n" : ""}保存路径：${formatDirShort(fallbackDir)}\n${confirmHint ?? (PlatformFeatures.isDesktop ? "可自定义文件名，下载完成后将在文件夹中定位：" : "可自定义文件名，下载完成后自动调起原生分享：")}',
       content: Builder(
         builder: (dialogCtx) {
           final colors = AelTheme.colorsOf(dialogCtx);

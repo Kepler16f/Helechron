@@ -1,0 +1,260 @@
+name: Build Helechron Desktop
+
+on:
+  push:
+    branches: [main, master, dev, neo]
+  pull_request:
+    branches: [main, master, dev, neo]
+  workflow_dispatch:
+    inputs:
+      build_all_desktop:
+        description: "同时构建全部三端全架构（Win x64/arm64 + macOS Universal + Linux x64/arm64）；默认仅构建 WOA (Windows ARM64)"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  windows-arm64:
+    name: Windows ARM64 (WOA)
+    runs-on: windows-11-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.x"
+          channel: stable
+          cache: true
+
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+
+      - name: Get Flutter dependencies
+        run: flutter pub get
+
+      - name: Get version
+        id: get_version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path lib/worker/fuse.dart -Pattern "displayVersion => '([^']+)'"
+          $ver = if ($line) { $line.Matches[0].Groups[1].Value } else { "dev" }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build Windows ARM64 Release
+        run: flutter build windows --release
+        timeout-minutes: 45
+
+      - name: Package Portable ZIP & Simplified Chinese Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.get_version.outputs.version }}"
+          $releaseDir = "build\windows\arm64\runner\Release"
+          if (-not (Test-Path $releaseDir)) {
+            $releaseDir = "build\windows\x64\runner\Release"
+          }
+          New-Item -ItemType Directory -Force -Path build\dist | Out-Null
+
+          $zipPath = "build\dist\Helechron_${ver}_windows_arm64_portable.zip"
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipPath -Force
+
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            if (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
+              $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            } elseif (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe") {
+              $isccPath = "C:\Program Files\Inno Setup 6\ISCC.exe"
+            } else {
+              choco install innosetup -y --no-progress
+              $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          } else {
+            $isccPath = $iscc.Source
+          }
+
+          $absRelease = (Resolve-Path $releaseDir).Path
+          $absDist = (Resolve-Path "build\dist").Path
+          & $isccPath "/DAppVersion=$ver" "/DArchMode=arm64" "/DSourceDir=$absRelease" "/DOutputDir=$absDist" "tool\windows\helechron_setup.iss"
+          Get-ChildItem build\dist | Select-Object Name, Length
+
+      - name: Upload Windows ARM64 Installer Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Helechron_${{ steps.get_version.outputs.version }}_windows_arm64_setup.exe
+          path: build/dist/Helechron_*_windows_arm64_setup.exe
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Windows ARM64 Portable ZIP Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Helechron_${{ steps.get_version.outputs.version }}_windows_arm64_portable.zip
+          path: build/dist/Helechron_*_windows_arm64_portable.zip
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+
+  windows-x64:
+    name: Windows x64
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_all_desktop == true }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.x"
+          channel: stable
+          cache: true
+
+      - name: Enable Windows desktop
+        run: flutter config --enable-windows-desktop
+
+      - name: Get Flutter dependencies
+        run: flutter pub get
+
+      - name: Get version
+        id: get_version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path lib/worker/fuse.dart -Pattern "displayVersion => '([^']+)'"
+          $ver = if ($line) { $line.Matches[0].Groups[1].Value } else { "dev" }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build Windows x64 Release
+        run: flutter build windows --release
+        timeout-minutes: 45
+
+      - name: Package Portable ZIP & Simplified Chinese Installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.get_version.outputs.version }}"
+          $releaseDir = (Resolve-Path "build\windows\x64\runner\Release").Path
+          New-Item -ItemType Directory -Force -Path build\dist | Out-Null
+          $absDist = (Resolve-Path "build\dist").Path
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "$absDist\Helechron_${ver}_windows_x64_portable.zip" -Force
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" "/DArchMode=x64" "/DSourceDir=$releaseDir" "/DOutputDir=$absDist" "tool\windows\helechron_setup.iss"
+
+      - name: Upload Windows x64 Installer Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Helechron_${{ steps.get_version.outputs.version }}_windows_x64_setup.exe
+          path: build/dist/Helechron_*_windows_x64_setup.exe
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+
+  macos-universal:
+    name: macOS Universal (x64 + arm64)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_all_desktop == true }}
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.x"
+          channel: stable
+          cache: true
+
+      - name: Enable macOS desktop
+        run: flutter config --enable-macos-desktop
+
+      - name: Get Flutter dependencies
+        run: flutter pub get
+
+      - name: Get version
+        id: get_version
+        run: |
+          VERSION=$(grep "displayVersion =>" lib/worker/fuse.dart | sed "s/.*'\(.*\)'.*/\1/")
+          echo "version=${VERSION:-dev}" >> "$GITHUB_OUTPUT"
+
+      - name: Build macOS Universal Release
+        run: flutter build macos --release
+        timeout-minutes: 60
+
+      - name: Package DMG
+        run: |
+          VERSION="${{ steps.get_version.outputs.version }}"
+          mkdir -p build/dist build/dmg_root
+          cp -R build/macos/Build/Products/Release/Helechron.app build/dmg_root/
+          ln -s /Applications build/dmg_root/Applications
+          hdiutil create -volname "Helechron" -srcfolder build/dmg_root -ov -format UDZO "build/dist/Helechron_${VERSION}_macos_universal.dmg"
+          ls -lh build/dist
+
+      - name: Upload macOS DMG Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Helechron_${{ steps.get_version.outputs.version }}_macos_universal.dmg
+          path: build/dist/Helechron_*_macos_universal.dmg
+          archive: false
+          retention-days: 30
+          if-no-files-found: error
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_all_desktop == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsecret-1-dev libnotify-dev libayatana-appindicator3-dev libmpv-dev mpv
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.x"
+          channel: stable
+          cache: true
+
+      - name: Enable Linux desktop
+        run: flutter config --enable-linux-desktop
+
+      - name: Get Flutter dependencies
+        run: flutter pub get
+
+      - name: Get version
+        id: get_version
+        run: |
+          VERSION=$(grep "displayVersion =>" lib/worker/fuse.dart | sed "s/.*'\(.*\)'.*/\1/")
+          echo "version=${VERSION:-dev}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Linux Release
+        run: flutter build linux --release
+        timeout-minutes: 45
+
+      - name: Package tar.gz
+        run: |
+          VERSION="${{ steps.get_version.outputs.version }}"
+          ARCH="${{ matrix.arch }}"
+          BUNDLE="build/linux/${ARCH}/release/bundle"
+          mkdir -p build/dist
+          tar -czf "build/dist/Helechron_${VERSION}_linux_${ARCH}.tar.gz" -C "$BUNDLE" .
+          ls -lh build/dist
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Helechron_${{ steps.get_version.outputs.version }}_linux_${{ matrix.arch }}.tar.gz
+          path: build/dist/Helechron_*_linux_*.tar.gz
+          archive: false
+          retention-days: 30
+          if-no-files-found: error

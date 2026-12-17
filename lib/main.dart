@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show Theme;
@@ -8,8 +9,12 @@ import 'package:flutter_miuix/miuix.dart' show MiuixTheme;
 import 'package:get/get.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:app_links/app_links.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'package:celechron/design/theme/ael_theme_controller.dart';
+import 'package:celechron/design/tokens/ael_tokens.dart';
+import 'package:celechron/http/zjuServices/network_defense.dart';
 import 'package:celechron/model/scholar.dart';
 import 'package:celechron/model/option.dart';
 import 'package:celechron/page/consent_page.dart';
@@ -17,9 +22,12 @@ import 'package:celechron/page/home_page.dart';
 import 'package:celechron/page/option/ecard_pay_page.dart';
 import 'package:celechron/page/option/option_controller.dart';
 import 'package:celechron/services/consent_store.dart';
+import 'package:celechron/services/desktop_tray_service.dart';
+import 'package:celechron/services/desktop_window_service.dart';
 import 'package:celechron/services/diagnostic_log_service.dart';
 import 'package:celechron/services/refresh_coordinator.dart';
 import 'package:celechron/services/scholar_widget_sync.dart';
+import 'package:celechron/worker/desktop_background_refresh.dart';
 import 'package:celechron/worker/ecard_widget_messenger.dart';
 import 'package:celechron/database/database_helper.dart';
 import 'package:celechron/utils/global.dart';
@@ -29,6 +37,7 @@ import 'package:celechron/worker/mobile_background.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = ZjuHttpOverrides();
 
   // 捕获 Flutter 未处理异常并写入诊断日志，便于定位闪退（可在「测试日志」查看）
   FlutterError.onError = (FlutterErrorDetails details) {
@@ -43,10 +52,36 @@ void main() async {
     );
   };
 
-  // 同意隐私政策之前只初始化本地存储，不读取学校账号、不发起网络请求。
-  await Hive.initFlutter();
+  if (PlatformFeatures.isDesktop) {
+    // 初始化桌面端 libmpv 媒体引擎（仅桌面端依赖原生库，零影响移动端包体）
+    MediaKit.ensureInitialized();
+    // 桌面端将 Hive 数据目录放在 ApplicationSupportDirectory，避免写入 Windows Documents 遭 OneDrive 锁文件
+    final supportDir = await getApplicationSupportDirectory();
+    final hiveDir = Directory(
+      '${supportDir.path}${Platform.pathSeparator}hive',
+    );
+    if (!await hiveDir.exists()) {
+      await hiveDir.create(recursive: true);
+    }
+    Hive.init(hiveDir.path);
+  } else {
+    // 同意隐私政策之前只初始化本地存储，不读取学校账号、不发起网络请求。
+    await Hive.initFlutter();
+  }
+
+  final initialPlatformBrightness =
+      WidgetsBinding.instance.platformDispatcher.platformBrightness;
+  final initialDesktopBg = initialPlatformBrightness == Brightness.dark
+      ? AelSemanticPalette.pageBgDark
+      : AelSemanticPalette.pageBgLight;
+
   if (!await ConsentStore.hasAgreed()) {
     runApp(ConsentApp(onAgreed: _bootstrap));
+    if (PlatformFeatures.isDesktop) {
+      await DesktopWindowService.instance.initializeAndShow(
+        backgroundColor: initialDesktopBg,
+      );
+    }
     return;
   }
 
@@ -55,9 +90,11 @@ void main() async {
 
 /// 完成应用初始化并启动主界面。仅在用户同意隐私政策后调用。
 Future<void> _bootstrap() async {
-  ECardWidgetMessenger.installNativeHandler();
-  OhosNativeService.instance.installWidgetRouteHandler(_handleWidgetRoute);
-  OhosNativeService.instance.installBackPressedHandler(_handleBackPressed);
+  if (!PlatformFeatures.isDesktop) {
+    ECardWidgetMessenger.installNativeHandler();
+    OhosNativeService.instance.installWidgetRouteHandler(_handleWidgetRoute);
+    OhosNativeService.instance.installBackPressedHandler(_handleBackPressed);
+  }
 
   // 尽可能早地声明前台活跃
   await RefreshCoordinator.setForegroundActive(true);
@@ -73,9 +110,16 @@ Future<void> _bootstrap() async {
   Get.put(db.getFlowList().obs, tag: 'flowList');
   Get.put(db.getFlowListUpdateTime().obs, tag: 'flowListLastUpdate');
   Get.put(db.getOption(), tag: 'option');
-  Get.put(AelThemeController(), tag: 'themeController');
+  final themeController = Get.put(AelThemeController(), tag: 'themeController');
 
   final option = Get.find<Option>(tag: 'option');
+  if (PlatformFeatures.isDesktop) {
+    // 桌面端启动前预先探测系统强调色（最多等待 600ms），避免窗口首帧显示后主题色二次闪烁跳变
+    await themeController.refreshPlatformMonetSeed().timeout(
+      const Duration(milliseconds: 600),
+      onTimeout: () {},
+    );
+  }
   if (PlatformFeatures.isOhos) {
     // 鸿蒙端保留 ArkTS 原生沉浸底栏，同步样式配置到 ArkTS
     OhosNativeService.instance.setBottomBarStyle(
@@ -90,38 +134,62 @@ Future<void> _bootstrap() async {
 
   runApp(const CelechronApp());
 
-  // Android / iOS：注册后台定时刷新（成绩变动 / DDL 提醒）
-  unawaited(registerMobileBackgroundRefresh());
+  if (PlatformFeatures.isDesktop) {
+    final platformBrightness =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    final bundle = themeController.resolveForOption(
+      option,
+      platformBrightness: platformBrightness,
+    );
+    await DesktopWindowService.instance.initializeAndShow(
+      backgroundColor: bundle.aelTheme.colors.pageBg,
+    );
+    unawaited(DesktopTrayService.instance.initialize());
+    DesktopBackgroundRefreshService.instance.start();
+  } else {
+    // Android / iOS：注册后台定时刷新（成绩变动 / DDL 提醒）
+    unawaited(registerMobileBackgroundRefresh());
 
-  // 应用级课程小组件同步：鸿蒙端 5 秒推送支撑实时倒计时，Android/iOS 30 秒且已做按分钟与数据去重
-  ScholarWidgetSync.sync();
-  Timer.periodic(
-    PlatformFeatures.isOhos
-        ? const Duration(seconds: 5)
-        : const Duration(seconds: 30),
-    (_) => ScholarWidgetSync.sync(),
-  );
+    // 应用级课程小组件同步：鸿蒙端 5 秒推送支撑实时倒计时，Android/iOS 30 秒且已做按分钟与数据去重
+    ScholarWidgetSync.sync();
+    Timer.periodic(
+      PlatformFeatures.isOhos
+          ? const Duration(seconds: 5)
+          : const Duration(seconds: 30),
+      (_) => ScholarWidgetSync.sync(),
+    );
 
-  // 启动时立即将校园卡凭据（含学号密码）同步至原生 Preferences 并刷新一次付款码，
-  // 不必等待教务/学在浙大爬虫完成，保证随时切后台或被杀后小组件放大页均可独立刷码。
-  unawaited(ECardWidgetMessenger.syncCredentialsToNative());
-  unawaited(
-    ECardWidgetMessenger.update().whenComplete(
-      ECardWidgetMessenger.updatePaymentCode,
-    ),
-  );
-
-  var scholar = Get.find<Rx<Scholar>>(tag: 'scholar');
-  if (scholar.value.isLogan) {
+    // 启动时立即将校园卡凭据（含学号密码）同步至原生 Preferences 并刷新一次付款码，
+    // 不必等待教务/学在浙大爬虫完成，保证随时切后台或被杀后小组件放大页均可独立刷码。
+    unawaited(ECardWidgetMessenger.syncCredentialsToNative());
     unawaited(
-      _refreshRestoredScholar(scholar)
-          .whenComplete(ECardWidgetMessenger.update)
-          .whenComplete(ECardWidgetMessenger.updatePaymentCode),
+      ECardWidgetMessenger.update().whenComplete(
+        ECardWidgetMessenger.updatePaymentCode,
+      ),
     );
   }
 
-  // 领取冷启动时由小组件传入的待处理路由
-  unawaited(_consumePendingWidgetRoute());
+  var scholar = Get.find<Rx<Scholar>>(tag: 'scholar');
+  if (scholar.value.isLogan) {
+    if (PlatformFeatures.isDesktop) {
+      unawaited(
+        _refreshRestoredScholar(
+          scholar,
+        ).whenComplete(() => DesktopTrayService.instance.refreshMenu(force: true)),
+      );
+    } else {
+      unawaited(
+        _refreshRestoredScholar(scholar)
+            .whenComplete(ECardWidgetMessenger.update)
+            .whenComplete(ECardWidgetMessenger.updatePaymentCode),
+      );
+    }
+  }
+
+  if (!PlatformFeatures.isDesktop) {
+    // 领取冷启动时由小组件传入的待处理路由
+    unawaited(_consumePendingWidgetRoute());
+  }
 }
 
 /// 处理来自桌面小组件的点击跳转
@@ -174,6 +242,9 @@ Future<bool> _handleBackPressed() async {
     }
 
     // 3. 根页面且无弹窗：侧滑返回退出应用
+    if (PlatformFeatures.isDesktop) {
+      return true;
+    }
     if (PlatformFeatures.isOhos) {
       await OhosNativeService.instance.exitApp();
     } else {
@@ -355,18 +426,24 @@ class _CelechronAppState extends State<CelechronApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _startForegroundLease();
-      unawaited(_consumePendingWidgetRoute());
-      // 回到前台立即刷新一次（定时器可能已被系统挂起）
-      ScholarWidgetSync.sync();
-      unawaited(ECardWidgetMessenger.updatePaymentCode());
+      if (PlatformFeatures.isDesktop) {
+        unawaited(DesktopTrayService.instance.refreshMenu());
+      } else {
+        unawaited(_consumePendingWidgetRoute());
+        // 回到前台立即刷新一次（定时器可能已被系统挂起）
+        ScholarWidgetSync.sync();
+        unawaited(ECardWidgetMessenger.updatePaymentCode());
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _stopForegroundLease();
-      // 离开前台时补一次推送
-      ScholarWidgetSync.sync();
+      if (!PlatformFeatures.isDesktop) {
+        // 离开前台时补一次推送
+        ScholarWidgetSync.sync();
+      }
     }
-    if (state == AppLifecycleState.paused) {
+    if (state == AppLifecycleState.paused && !PlatformFeatures.isDesktop) {
       ECardWidgetMessenger.update();
       ECardWidgetMessenger.updatePaymentCode();
     }
@@ -401,6 +478,12 @@ class _CelechronAppState extends State<CelechronApp>
       );
       if (PlatformFeatures.isOhos) {
         themeController.syncNativeAccent(option, bundle);
+      } else if (PlatformFeatures.isDesktop) {
+        unawaited(
+          DesktopWindowService.instance.updateBackgroundColor(
+            bundle.aelTheme.colors.pageBg,
+          ),
+        );
       }
 
       return GetCupertinoApp(

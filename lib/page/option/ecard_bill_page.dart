@@ -14,6 +14,7 @@ import 'package:celechron/http/zjuServices/exceptions.dart';
 import 'package:celechron/http/zjuServices/network_defense.dart';
 import 'package:celechron/services/ohos_native_service.dart';
 import 'package:celechron/services/secure_storage_service.dart';
+import 'package:celechron/utils/platform_features.dart';
 import 'package:celechron/worker/ecard_widget_messenger.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
@@ -489,14 +490,29 @@ class _ECardBillPageState extends State<ECardBillPage> {
               color: colors.textPrimary,
             ),
           ),
-          Opacity(
-            opacity: isCurrentMonth ? 0.45 : 1,
-            child: AelChip(
-              label: '下月',
-              trailingIcon: AelIcons.chevronRight,
-              tone: AelChipTone.neutral,
-              onTap: isCurrentMonth ? null : () => _changeMonth(1),
-            ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (PlatformFeatures.isDesktop) ...[
+                AelCircleIconButton(
+                  icon: AelIcons.refresh,
+                  size: 32,
+                  iconSize: 16,
+                  tooltip: '刷新账单',
+                  onPressed: _syncing ? null : () => _loadMonthData(reset: true),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Opacity(
+                opacity: isCurrentMonth ? 0.45 : 1,
+                child: AelChip(
+                  label: '下月',
+                  trailingIcon: AelIcons.chevronRight,
+                  tone: AelChipTone.neutral,
+                  onTap: isCurrentMonth ? null : () => _changeMonth(1),
+                ),
+              ),
+            ],
           ),
         ],
       ),

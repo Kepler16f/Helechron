@@ -13,6 +13,7 @@ import 'package:celechron/worker/background_app_refresh.dart';
 import 'package:celechron/model/calendar_to_system.dart';
 import 'package:celechron/model/calendar_to_ical.dart';
 import 'package:celechron/services/backup_service.dart';
+import 'package:celechron/services/desktop_window_service.dart';
 import 'package:celechron/services/ohos_native_service.dart';
 import 'package:celechron/services/update_service.dart';
 import 'package:celechron/services/zhiyun_service.dart';
@@ -270,6 +271,13 @@ class OptionController extends GetxController {
   String get celechronVersion => _fuse.value.displayVersion;
 
   final autoCheckUpdate = UpdateService.instance.autoCheckUpdate.obs;
+  final minimizeToTrayOnClose =
+      DesktopWindowService.instance.minimizeToTrayOnClose.obs;
+
+  Future<void> toggleMinimizeToTrayOnClose(bool val) async {
+    minimizeToTrayOnClose.value = val;
+    await DesktopWindowService.instance.setMinimizeToTrayOnClose(val);
+  }
 
   void toggleAutoCheckUpdate(bool val) {
     autoCheckUpdate.value = val;

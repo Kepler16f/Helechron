@@ -1,5 +1,6 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:get/get.dart';
 
 import 'package:celechron/design/components/ael_responsive.dart';
@@ -188,28 +189,61 @@ class _HomePageState extends State<HomePage> {
       if (useSideRail) {
         final double nativeRailSpacerWidth =
             AelTabBarSpec.sideRailWidth + existingMediaQuery.padding.left;
-        return DecoratedBox(
+        final Widget desktopBody = DecoratedBox(
           decoration: BoxDecoration(color: colors.pageBg),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (!useNativeBar)
-                MediaQuery.withNoTextScaling(
-                  child: AelSideRail(
-                    items: _kBarItems,
-                    currentIndex: _indexNum,
-                    onSelect: _selectTab,
-                    floating: floating,
-                    immersiveLight: immersiveLight,
-                    materialLevel: materialLevel,
-                    captureActive: isRouteCurrent,
+                RepaintBoundary(
+                  child: MediaQuery.withNoTextScaling(
+                    child: AelSideRail(
+                      items: _kBarItems,
+                      currentIndex: _indexNum,
+                      onSelect: _selectTab,
+                      floating: floating,
+                      immersiveLight: immersiveLight,
+                      materialLevel: materialLevel,
+                      captureActive: isRouteCurrent,
+                    ),
                   ),
                 )
               else
                 SizedBox(width: nativeRailSpacerWidth),
-              Expanded(child: pageBody),
+              Expanded(child: RepaintBoundary(child: pageBody)),
             ],
           ),
+        );
+        if (!PlatformFeatures.isDesktop) return desktopBody;
+        return CallbackShortcuts(
+          bindings: <ShortcutActivator, VoidCallback>{
+            SingleActivator(
+              LogicalKeyboardKey.digit1,
+              control: !PlatformFeatures.isMacOS,
+              meta: PlatformFeatures.isMacOS,
+            ): () => _selectTab(0),
+            SingleActivator(
+              LogicalKeyboardKey.digit2,
+              control: !PlatformFeatures.isMacOS,
+              meta: PlatformFeatures.isMacOS,
+            ): () => _selectTab(1),
+            SingleActivator(
+              LogicalKeyboardKey.digit3,
+              control: !PlatformFeatures.isMacOS,
+              meta: PlatformFeatures.isMacOS,
+            ): () => _selectTab(2),
+            SingleActivator(
+              LogicalKeyboardKey.digit4,
+              control: !PlatformFeatures.isMacOS,
+              meta: PlatformFeatures.isMacOS,
+            ): () => _selectTab(3),
+            SingleActivator(
+              LogicalKeyboardKey.digit5,
+              control: !PlatformFeatures.isMacOS,
+              meta: PlatformFeatures.isMacOS,
+            ): () => _selectTab(4),
+          },
+          child: Focus(autofocus: true, child: desktopBody),
         );
       }
 
@@ -264,7 +298,8 @@ class _HomePageState extends State<HomePage> {
   Future<void> initFuse() async {
     await Future.delayed(const Duration(seconds: 1));
     if (!mounted) return;
-    if (PlatformFeatures.isAndroid && UpdateService.instance.autoCheckUpdate) {
+    if (PlatformFeatures.hasInAppUpdateCheck &&
+        UpdateService.instance.autoCheckUpdate) {
       await UpdateService.instance.performCheckUpdateFlow(
         context,
         showLoading: false,

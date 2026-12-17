@@ -56,9 +56,11 @@ class CourseDetailPage extends StatelessWidget {
       final sem = resolved.$2!;
       final weeksFromStart =
           period.startTime.difference(sem.firstDay).inDays ~/ 7;
-      resolvedHalfTag = weeksFromStart < 8
-          ? sem.firstHalfName
-          : sem.secondHalfName;
+      final isFirstHalf = weeksFromStart < 8;
+      final isSpringSummer = sem.name.contains('春夏');
+      resolvedHalfTag = isFirstHalf
+          ? (isSpringSummer ? 'spring' : 'autumn')
+          : (isSpringSummer ? 'summer' : 'winter');
     }
     return CourseDetailPage._(
       course: resolved.$1,

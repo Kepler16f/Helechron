@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show SelectableText;
@@ -26,6 +27,7 @@ import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/services/ohos_native_service.dart';
 import 'package:celechron/services/todo_task_sync.dart';
 import 'package:celechron/utils/json_utils.dart';
+import 'package:celechron/utils/platform_features.dart';
 
 /// 内置学在浙大作业详情、附件浏览、文件提交与撤回管理页面。
 class HomeworkSubmissionPage extends StatefulWidget {
@@ -291,6 +293,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
   String? _teacherComment;
 
   // 待提交的本地附件列表与留言
+  bool _isDraggingFiles = false;
   final List<Map<String, dynamic>> _selectedAttachments = [];
   final TextEditingController _commentController = TextEditingController();
   bool _isSubmitting = false;
@@ -668,6 +671,38 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
       final fc = Get.find<FlowController>();
       fc.updateDeadlineListTime();
     }
+  }
+
+  Future<void> _handleDroppedFiles(DropDoneDetails details) async {
+    if (_isSubmitting || details.files.isEmpty) return;
+    final added = <Map<String, dynamic>>[];
+    for (final xfile in details.files.take(10)) {
+      try {
+        final f = File(xfile.path);
+        if (!await f.exists()) continue;
+        final bytes = await f.readAsBytes();
+        if (bytes.isEmpty) continue;
+        final name = xfile.name.isNotEmpty
+            ? xfile.name
+            : xfile.path.split(Platform.pathSeparator).last;
+        added.add({'name': name, 'size': bytes.length, 'bytes': bytes});
+      } catch (e) {
+        debugPrint('handleDroppedFiles error: $e');
+      }
+    }
+    if (added.isEmpty || !mounted) return;
+    setState(() {
+      for (final item in added) {
+        final name = item['name'] as String;
+        final size = item['size'] as int;
+        final alreadyAdded = _selectedAttachments.any(
+          (a) => a['name'] == name && a['size'] == size,
+        );
+        if (!alreadyAdded) {
+          _selectedAttachments.add(item);
+        }
+      }
+    });
   }
 
   /// 选择本地文件作为附件（支持单选或一次多选，支持追加）
@@ -2088,13 +2123,59 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
               const SizedBox(height: 6),
             ],
 
-            AelButton(
-              expanded: true,
-              variant: AelButtonVariant.tonal,
-              icon: LucideIcons.paperclip,
-              label: _selectedAttachments.isEmpty ? '选择文件附件（支持多选）' : '继续添加附件',
-              onPressed: _isSubmitting ? null : _pickAttachments,
-            ),
+            if (PlatformFeatures.isDesktop)
+              DropTarget(
+                onDragEntered: (_) {
+                  if (mounted) setState(() => _isDraggingFiles = true);
+                },
+                onDragExited: (_) {
+                  if (mounted) setState(() => _isDraggingFiles = false);
+                },
+                onDragDone: (details) {
+                  if (mounted) setState(() => _isDraggingFiles = false);
+                  unawaited(_handleDroppedFiles(details));
+                },
+                child: AnimatedContainer(
+                  duration: AelDurations.fast,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AelRadius.button),
+                    border: Border.all(
+                      color: _isDraggingFiles
+                          ? colors.primary
+                          : colors.divider,
+                      width: _isDraggingFiles ? 1.6 : 0.8,
+                    ),
+                    color: _isDraggingFiles
+                        ? colors.primaryContainer.withValues(alpha: 0.35)
+                        : colors.tonalTileBg,
+                  ),
+                  padding: const EdgeInsets.all(AelSpacing.sm),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      AelButton(
+                        expanded: true,
+                        variant: AelButtonVariant.tonal,
+                        icon: LucideIcons.paperclip,
+                        label: _isDraggingFiles
+                            ? '松开鼠标以添加附件'
+                            : (_selectedAttachments.isEmpty
+                                  ? '选择文件附件（支持多选或直接拖入文件）'
+                                  : '继续添加附件（支持拖入文件）'),
+                        onPressed: _isSubmitting ? null : _pickAttachments,
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              AelButton(
+                expanded: true,
+                variant: AelButtonVariant.tonal,
+                icon: LucideIcons.paperclip,
+                label: _selectedAttachments.isEmpty ? '选择文件附件（支持多选）' : '继续添加附件',
+                onPressed: _isSubmitting ? null : _pickAttachments,
+              ),
             const SizedBox(height: 10),
 
             CupertinoTextField(

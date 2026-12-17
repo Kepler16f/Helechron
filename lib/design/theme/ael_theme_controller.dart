@@ -17,7 +17,7 @@ class AelThemeController extends GetxController {
 
   String? _lastSyncedPrimaryHex;
 
-  bool get supportsPlatformMonet => PlatformFeatures.isAndroid;
+  bool get supportsPlatformMonet => PlatformFeatures.supportsSystemAccent;
 
   @override
   void onInit() {
@@ -25,18 +25,20 @@ class AelThemeController extends GetxController {
     unawaited(refreshPlatformMonetSeed());
   }
 
-  /// 探测平台莫奈种子色（仅 Android 12+ 支持系统壁纸取色；iOS / 鸿蒙自动回退）。
+  /// 探测平台动态主题种子色（Android 12+ 壁纸莫奈取色；Windows / macOS / Linux 系统强调色）。
   Future<void> refreshPlatformMonetSeed() async {
-    if (!PlatformFeatures.isAndroid) {
+    if (!PlatformFeatures.supportsSystemAccent) {
       monetChecked.value = true;
       return;
     }
     try {
-      final corePalette = await DynamicColorPlugin.getCorePalette();
-      if (corePalette != null) {
-        platformMonetSeed.value = Color(corePalette.primary.get(40));
-        monetChecked.value = true;
-        return;
+      if (PlatformFeatures.isAndroid) {
+        final corePalette = await DynamicColorPlugin.getCorePalette();
+        if (corePalette != null) {
+          platformMonetSeed.value = Color(corePalette.primary.get(40));
+          monetChecked.value = true;
+          return;
+        }
       }
       final accent = await DynamicColorPlugin.getAccentColor();
       if (accent != null) {

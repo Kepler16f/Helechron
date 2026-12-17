@@ -100,3 +100,14 @@ void applyZjuNetworkDefense(
     return HttpClient.findProxyFromEnvironment(uri);
   };
 }
+
+/// 全局 [HttpOverrides]，确保 Flutter 内置 `Image.network`（如智云 PPT 切片）及所有
+/// 默认 `HttpClient` 请求统一遵守校内强制直连 / 全局直连与自签名证书容错策略。
+class ZjuHttpOverrides extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    final client = super.createHttpClient(context);
+    applyZjuNetworkDefense(client);
+    return client;
+  }
+}

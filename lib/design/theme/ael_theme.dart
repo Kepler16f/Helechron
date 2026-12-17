@@ -5,6 +5,7 @@ import 'package:flutter_miuix/miuix.dart'
 
 import 'package:celechron/design/theme/ael_theme_config.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
+import 'package:celechron/utils/platform_features.dart';
 
 /// 语义化颜色令牌（三层面阶梯 + 语义状态色）。
 @immutable
@@ -383,9 +384,23 @@ final class AelThemeEngine {
       brightness: brightness,
     );
 
+    // 桌面端使用内置 SIL OFL 1.1 开源轻量中文字体 HelechronSansSC（思源黑体精简双字重），
+    // 并以系统字体兜底极少数生僻字，彻底解决 Windows 字体发虚、标点错位与乱码问题。
+    final String? appFontFamily =
+        PlatformFeatures.isDesktop ? 'HelechronSansSC' : null;
+    const List<String> appFontFallback = [
+      'HelechronSansSC',
+      'Microsoft YaHei UI',
+      'PingFang SC',
+      'Noto Sans CJK SC',
+      'sans-serif',
+    ];
+
     final materialTheme = ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      fontFamily: appFontFamily,
+      fontFamilyFallback: PlatformFeatures.isDesktop ? appFontFallback : null,
       colorScheme: colorScheme.copyWith(primary: primary, onPrimary: onPrimary),
       scaffoldBackgroundColor: pageBg,
       dividerColor: tokens.divider,
@@ -400,33 +415,51 @@ final class AelThemeEngine {
       barBackgroundColor: pageBg,
       textTheme: CupertinoTextThemeData(
         textStyle: TextStyle(
+          fontFamily: appFontFamily,
+          fontFamilyFallback:
+              PlatformFeatures.isDesktop ? appFontFallback : null,
           color: tokens.textPrimary,
           fontSize: 17.0,
           letterSpacing: -0.41,
         ),
         actionTextStyle: TextStyle(
+          fontFamily: appFontFamily,
+          fontFamilyFallback:
+              PlatformFeatures.isDesktop ? appFontFallback : null,
           color: primary,
           fontSize: 17.0,
           letterSpacing: -0.41,
         ),
         navTitleTextStyle: TextStyle(
+          fontFamily: appFontFamily,
+          fontFamilyFallback:
+              PlatformFeatures.isDesktop ? appFontFallback : null,
           color: tokens.textPrimary,
           fontSize: 17.0,
           fontWeight: FontWeight.w600,
           letterSpacing: -0.41,
         ),
         navLargeTitleTextStyle: TextStyle(
+          fontFamily: appFontFamily,
+          fontFamilyFallback:
+              PlatformFeatures.isDesktop ? appFontFallback : null,
           color: tokens.textPrimary,
           fontSize: 34.0,
           fontWeight: FontWeight.bold,
           letterSpacing: 0.41,
         ),
         pickerTextStyle: TextStyle(
+          fontFamily: appFontFamily,
+          fontFamilyFallback:
+              PlatformFeatures.isDesktop ? appFontFallback : null,
           color: tokens.textPrimary,
           fontSize: 19.0,
           fontWeight: FontWeight.w500,
         ),
         dateTimePickerTextStyle: TextStyle(
+          fontFamily: appFontFamily,
+          fontFamilyFallback:
+              PlatformFeatures.isDesktop ? appFontFallback : null,
           color: tokens.textPrimary,
           fontSize: 19.0,
           fontWeight: FontWeight.w500,

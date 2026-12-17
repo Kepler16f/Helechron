@@ -64,7 +64,7 @@ class AelGlassSurface extends StatelessWidget {
     required bool enableBackdrop,
   }) {
     if (reduceTransparency || !enableBackdrop) return AelGlassTier.solid;
-    if (PlatformFeatures.isOhos) {
+    if (PlatformFeatures.isOhos || PlatformFeatures.isDesktop) {
       return AelGlassTier.flutterBlur;
     }
     return AelGlassTier.liquidGlass;
