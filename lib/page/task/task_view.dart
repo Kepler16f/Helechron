@@ -476,14 +476,14 @@ class _TaskPageState extends State<TaskPage> {
             }
             if (deadline.type == TaskType.homework) {
               await Navigator.of(context, rootNavigator: true).push(
-                CupertinoPageRoute(
+                AelPageRoute(
                   builder: (context) => HomeworkSubmissionPage(task: deadline),
                 ),
               );
               return;
             }
             Task? res = await Navigator.of(context, rootNavigator: true).push(
-              CupertinoPageRoute(builder: (context) => TaskEditPage(deadline)),
+              AelPageRoute(builder: (context) => TaskEditPage(deadline)),
             );
             if (res != null && res.status != TaskStatus.deleted) {
               deadline.copy(res);
@@ -529,7 +529,7 @@ class _TaskPageState extends State<TaskPage> {
                                 return;
                               }
                               Navigator.of(context, rootNavigator: true).push(
-                                CupertinoPageRoute(
+                                AelPageRoute(
                                   builder: (context) =>
                                       HomeworkSubmissionPage(task: deadline),
                                 ),

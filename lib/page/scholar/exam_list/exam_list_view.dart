@@ -372,16 +372,19 @@ class _ExamListPageState extends State<ExamListPage> {
         slivers: [
           const CelechronSliverTextHeader(subtitle: '考试'),
           SliverPinnedToBoxAdapter(
-            child: AelConstrainedWidth(
-              maxWidth: AelBreakpointSpec.maxDetailWidth,
-              child: Padding(
-                padding: const EdgeInsets.only(
-                  left: 16,
-                  right: 16,
-                  bottom: 10,
-                  top: 10,
+            child: ColoredBox(
+              color: colors.pageBg,
+              child: AelConstrainedWidth(
+                maxWidth: AelBreakpointSpec.maxDetailWidth,
+                child: Padding(
+                  padding: const EdgeInsets.only(
+                    left: 16,
+                    right: 16,
+                    bottom: 10,
+                    top: 10,
+                  ),
+                  child: _semesterPicker(context),
                 ),
-                child: _semesterPicker(context),
               ),
             ),
           ),

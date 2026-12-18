@@ -798,7 +798,7 @@ class _ZhiyunCardState extends State<ZhiyunCard> {
       }
       if (!context.mounted) return;
       Navigator.of(context, rootNavigator: true).push(
-        CupertinoPageRoute(
+        AelPageRoute(
           builder: (_) => ZhiyunPlayerPage(
             courseName: widget.course.name,
             courseId: courseId,
@@ -1648,7 +1648,7 @@ class CoursewareDownloadCard extends StatelessWidget {
 
   Future<void> _openCoursewareBatchPage(BuildContext context) async {
     await Navigator.of(context, rootNavigator: true).push(
-      CupertinoPageRoute<void>(
+      AelPageRoute<void>(
         builder: (_) => CoursewareBatchPage(
           period: period,
           course: course,
@@ -1661,7 +1661,7 @@ class CoursewareDownloadCard extends StatelessWidget {
 
   Future<void> _showZhiyunSubtitleBatchDialog(BuildContext context) async {
     await Navigator.of(context, rootNavigator: true).push(
-      CupertinoPageRoute<void>(
+      AelPageRoute<void>(
         builder: (_) => ZhiyunResourceBatchPage(
           course: course,
           period: period,
@@ -1675,7 +1675,7 @@ class CoursewareDownloadCard extends StatelessWidget {
 
   Future<void> _showZhiyunPptBatchDialog(BuildContext context) async {
     await Navigator.of(context, rootNavigator: true).push(
-      CupertinoPageRoute<void>(
+      AelPageRoute<void>(
         builder: (_) => ZhiyunResourceBatchPage(
           course: course,
           period: period,
@@ -1874,7 +1874,7 @@ class _CourseHomeworkCardState extends State<CourseHomeworkCard> {
   Future<void> _openSubmissionPage(BuildContext context, Todo todo) async {
     final matchingTask = _taskByActivityId[todo.id];
     await Navigator.of(context, rootNavigator: true).push(
-      CupertinoPageRoute(
+      AelPageRoute(
         builder: (context) => HomeworkSubmissionPage(
           todo: todo.id.startsWith('task:') ? null : todo,
           task: matchingTask,

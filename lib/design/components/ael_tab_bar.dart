@@ -676,7 +676,8 @@ class AelSideRail extends StatelessWidget {
           child: AelGlassSurface(
             borderRadius: AelTabBarSpec.borderRadius,
             reduceTransparency: !immersiveLight,
-            enableBackdrop: immersiveLight && captureActive,
+            // 左侧导轨与主内容分列在 Row 中，背后始终为纯色 pageBg，禁用冗余 BackdropFilter 避免 GPU 回读开销与撕裂。
+            enableBackdrop: false,
             quality: AelGlassQuality.fromMaterialLevel(materialLevel),
             blurSigma: 18,
             padding: const EdgeInsets.symmetric(vertical: 10),

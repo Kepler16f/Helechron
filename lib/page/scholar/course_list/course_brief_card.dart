@@ -1,4 +1,3 @@
-import 'package:flutter/cupertino.dart' show CupertinoPageRoute;
 import 'package:flutter/widgets.dart';
 
 import 'package:celechron/design/components/ael_components.dart';
@@ -31,7 +30,7 @@ class CourseBriefCard extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       onTap: allowDirect
           ? () async => Navigator.of(context).push(
-              CupertinoPageRoute(
+              AelPageRoute(
                 builder: (context) => CourseDetailPage(
                   courseId: course.id,
                   courseName: course.name,

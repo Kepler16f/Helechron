@@ -551,7 +551,7 @@ class CalendarPage extends StatelessWidget {
     VoidCallback? onTap;
     if (period.type == PeriodType.classes || period.type == PeriodType.test) {
       onTap = () async => Navigator.of(context, rootNavigator: true).push(
-        CupertinoPageRoute(
+        AelPageRoute(
           builder: (context) =>
               CourseDetailPage(courseId: period.fromUid, period: period),
         ),

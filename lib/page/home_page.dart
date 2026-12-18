@@ -38,6 +38,8 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   final ValueNotifier<int> _activeIndex = ValueNotifier<int>(0);
   final PageController _pageController = PageController();
+  Animation<double>? _routeSecondaryAnimation;
+  bool _routeTransitionActive = false;
 
   late final List<Widget> _pages = [
     _KeepAlivePage(
@@ -77,7 +79,32 @@ class _HomePageState extends State<HomePage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextAnimation = ModalRoute.of(context)?.secondaryAnimation;
+    if (nextAnimation != _routeSecondaryAnimation) {
+      _routeSecondaryAnimation?.removeStatusListener(
+        _handleRouteSecondaryStatus,
+      );
+      _routeSecondaryAnimation = nextAnimation;
+      _routeSecondaryAnimation?.addStatusListener(_handleRouteSecondaryStatus);
+      _routeTransitionActive =
+          nextAnimation != null &&
+          nextAnimation.status != AnimationStatus.dismissed;
+    }
+  }
+
+  void _handleRouteSecondaryStatus(AnimationStatus status) {
+    final active = status != AnimationStatus.dismissed;
+    if (active != _routeTransitionActive && mounted) {
+      setState(() => _routeTransitionActive = active);
+    }
+  }
+
+  @override
   void dispose() {
+    _routeSecondaryAnimation?.removeStatusListener(_handleRouteSecondaryStatus);
+    _routeSecondaryAnimation = null;
     _activeIndex.dispose();
     _pageController.dispose();
     super.dispose();
@@ -112,6 +139,7 @@ class _HomePageState extends State<HomePage> {
     final colors = AelTheme.colorsOf(context);
     final bool useSideRail = AelResponsive.useSideRail(context);
     final bool isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    final bool glassCaptureActive = isRouteCurrent && !_routeTransitionActive;
     return Obx(() {
       final bool useNativeBar = PlatformFeatures.isOhos;
       final bool floating = option.bottomBarFloating.value;
@@ -204,7 +232,7 @@ class _HomePageState extends State<HomePage> {
                       floating: floating,
                       immersiveLight: immersiveLight,
                       materialLevel: materialLevel,
-                      captureActive: isRouteCurrent,
+                      captureActive: glassCaptureActive,
                     ),
                   ),
                 )
@@ -284,7 +312,7 @@ class _HomePageState extends State<HomePage> {
                       floating: floating,
                       immersiveLight: immersiveLight,
                       materialLevel: materialLevel,
-                      captureActive: isRouteCurrent,
+                      captureActive: glassCaptureActive,
                     ),
                   ),
                 ),

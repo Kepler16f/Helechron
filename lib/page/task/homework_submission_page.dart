@@ -1854,7 +1854,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
                               fg: colors.onInfoContainer,
                               onTap: () {
                                 Navigator.of(context).push(
-                                  CupertinoPageRoute(
+                                  AelPageRoute(
                                     builder: (ctx) => _CoursesImageViewerPage(
                                       imageUrl: fullUrl,
                                       title: name,
@@ -2480,7 +2480,7 @@ class _CoursesNetworkImageState extends State<_CoursesNetworkImage> {
   void _openViewer() {
     if (_bytes == null && (_error != null || _isLoading)) return;
     Navigator.of(context).push(
-      CupertinoPageRoute(
+      AelPageRoute(
         builder: (ctx) => _CoursesImageViewerPage(
           imageBytes: _bytes,
           imageUrl: widget.url,
@@ -2714,7 +2714,9 @@ class _CoursesImageViewerPageState extends State<_CoursesImageViewerPage> {
     return CupertinoPageScaffold(
       backgroundColor: AelSemanticPalette.pureBlack,
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: AelSemanticPalette.pureBlack.withValues(alpha: 0.7),
+        transitionBetweenRoutes: false,
+        automaticBackgroundVisibility: false,
+        backgroundColor: AelSemanticPalette.pureBlack,
         middle: Text(
           widget.title,
           style: const TextStyle(

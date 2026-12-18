@@ -289,7 +289,7 @@ class _ConsentPageState extends State<ConsentPage> {
 
   void _openLegal(String title, String assetPath, String onlineUrl) {
     Navigator.of(context).push(
-      CupertinoPageRoute<void>(
+      AelPageRoute<void>(
         builder: (context) => LegalDocumentPage(
           title: title,
           assetPath: assetPath,

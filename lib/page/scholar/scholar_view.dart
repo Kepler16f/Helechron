@@ -135,9 +135,8 @@ class ScholarPage extends StatelessWidget {
         () => _buildSyncChip(_scholarController.durationToLastUpdateGrade),
       ),
       onTap: () async => Navigator.of(context, rootNavigator: true).push(
-        CupertinoPageRoute(
+        AelPageRoute(
           builder: (context) => GradeDetailPage(),
-          fullscreenDialog: true,
         ),
       ),
       child: Obx(
@@ -243,7 +242,7 @@ class ScholarPage extends StatelessWidget {
                     unit: '门',
                     onTap: () =>
                         Navigator.of(context, rootNavigator: true).push(
-                          CupertinoPageRoute(
+                          AelPageRoute(
                             builder: (context) => CourseListPage(
                               initialSemesterName: semester.name,
                               selectedName:
@@ -261,7 +260,7 @@ class ScholarPage extends StatelessWidget {
                     value: semester.courseCredit.toString(),
                     onTap: () =>
                         Navigator.of(context, rootNavigator: true).push(
-                          CupertinoPageRoute(
+                          AelPageRoute(
                             builder: (context) => const CurriculumPlanPage(),
                             title: '培养方案查看',
                           ),
@@ -277,7 +276,7 @@ class ScholarPage extends StatelessWidget {
                     valueColor: semester.examCount > 0 ? colors.primary : null,
                     onTap: () =>
                         Navigator.of(context, rootNavigator: true).push(
-                          CupertinoPageRoute(
+                          AelPageRoute(
                             builder: (context) => ExamListPage(
                               initialSemesterName: semester.name,
                             ),
@@ -299,7 +298,7 @@ class ScholarPage extends StatelessWidget {
                     subtitle: '点击查看课表',
                     onTap: () =>
                         Navigator.of(context, rootNavigator: true).push(
-                          CupertinoPageRoute(
+                          AelPageRoute(
                             builder: (context) => CourseSchedulePage(
                               semester.name,
                               true,
@@ -320,7 +319,7 @@ class ScholarPage extends StatelessWidget {
                     subtitle: '点击查看课表',
                     onTap: () =>
                         Navigator.of(context, rootNavigator: true).push(
-                          CupertinoPageRoute(
+                          AelPageRoute(
                             builder: (context) => CourseSchedulePage(
                               semester.name,
                               false,
@@ -343,7 +342,7 @@ class ScholarPage extends StatelessWidget {
               iconBgColor: colors.primaryContainer,
               iconColor: colors.onPrimaryContainer,
               onTap: () => Navigator.of(context, rootNavigator: true).push(
-                CupertinoPageRoute(
+                AelPageRoute(
                   builder: (context) => const CurriculumPlanPage(),
                   title: '培养方案查看',
                 ),
@@ -447,7 +446,7 @@ class ScholarPage extends StatelessWidget {
         Navigator.of(
           context,
           rootNavigator: true,
-        ).push(CupertinoPageRoute(builder: (context) => SearchPage()));
+        ).push(AelPageRoute(builder: (context) => SearchPage()));
       },
       child: DecoratedBox(
         decoration: ShapeDecoration(

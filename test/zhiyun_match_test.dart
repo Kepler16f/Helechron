@@ -195,6 +195,135 @@ void main() {
         '88000',
       );
     });
+
+    test('同课程多平行教室按教室与拆分教师精准消歧，无法区分时降级课程级而非误判未匹配', () {
+      final eveningStart = DateTime(2026, 12, 10, 18, 50);
+      final writingPeriod = Period(
+        startTime: eveningStart,
+        endTime: eveningStart.add(const Duration(minutes: 95)),
+        summary: '大学写作——写作·自然',
+        location: '紫金港北1-116',
+      );
+      final writingCourse = Course.fromGrsSession(
+        Session.empty()
+          ..name = '大学写作——写作·自然'
+          ..teacher = '金立/洪峥怡'
+          ..location = '紫金港北1-116'
+          ..time = [11, 12],
+      );
+      final startSec = eveningStart.millisecondsSinceEpoch ~/ 1000;
+      final endSec =
+          eveningStart.add(const Duration(minutes: 95)).millisecondsSinceEpoch ~/
+          1000;
+      final fiveRooms = [
+        {
+          'course_id': '88016',
+          'sub_id': '2007951',
+          'course_title': '大学写作——写作·自然',
+          'lecturer_name': '其他教师A',
+          'room_name': '紫金港西1-201',
+          'start_at': startSec,
+          'end_at': endSec,
+          'status': '6',
+        },
+        {
+          'course_id': '88016',
+          'sub_id': '2007955',
+          'course_title': '大学写作——写作·自然',
+          'lecturer_name': '洪峥怡',
+          'room_name': '北1-116(多媒体)',
+          'start_at': startSec,
+          'end_at': endSec,
+          'status': '6',
+        },
+        {
+          'course_id': '88016',
+          'sub_id': '2007958',
+          'course_title': '大学写作——写作·自然',
+          'lecturer_name': '洪峥怡',
+          'room_name': '北1-408',
+          'start_at': startSec,
+          'end_at': endSec,
+          'status': '6',
+        },
+      ];
+
+      // 1. 教室 + 拆分教师共同锁定精确课节 sub_id=2007955
+      final pinned = ZhiyunService.matchHomeSession(
+        course: writingCourse,
+        period: writingPeriod,
+        sessions: fiveRooms,
+      );
+      expect(pinned?['course_id'], equals('88016'));
+      expect(pinned?['sub_id'], equals('2007955'));
+
+      // 2. 即使缺失教室与教师提示，只要并列项同属 course_id=88016，仍返回课程级匹配且不猜测 sub_id
+      final genericPeriod = Period(
+        startTime: eveningStart,
+        endTime: eveningStart.add(const Duration(minutes: 95)),
+        summary: '大学写作——写作·自然',
+        location: '',
+      );
+      final genericCourse = Course.fromGrsSession(
+        Session.empty()
+          ..name = '大学写作——写作·自然'
+          ..teacher = ''
+          ..time = [11, 12],
+      );
+      final courseLevel = ZhiyunService.matchHomeSession(
+        course: genericCourse,
+        period: genericPeriod,
+        sessions: fiveRooms,
+      );
+      expect(courseLevel?['course_id'], equals('88016'));
+      expect(courseLevel?['sub_id'], isNull);
+    });
+
+    test('parseSetCookieHeaders 容错非标 SameSite 并正确隔离 JWTUser 与签名 _token，day URI 绝不拼接 date=', () {
+      const sampleJwt = 'eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.payload123.sig456';
+      final yiiToken =
+          'abcdef0123456789${Uri.encodeComponent('a:2:{i:0;s:6:"_token";i:1;s:${sampleJwt.length}:"$sampleJwt";}')}';
+      final rawHeaders = [
+        'JWTUser=%7B%22id%22%3A123%2C%22account%22%3A%22demo%22%7D; path=/; domain=.zju.edu.cn; SameSite=',
+        '_token=$yiiToken; path=/; domain=.zju.edu.cn; HttpOnly; SameSite=none',
+        'login_cmc_id=9988; path=/; SameSite=InvalidValue',
+      ];
+
+      final cookies = ZhiyunService.parseSetCookieHeaders(rawHeaders);
+      expect(cookies, hasLength(3));
+      expect(cookies[0].name, equals('JWTUser'));
+      expect(cookies[1].name, equals('_token'));
+      expect(cookies[2].name, equals('login_cmc_id'));
+
+      // JWTUser 为 JSON 用户元数据，绝不能被当作 Bearer Token
+      expect(
+        ZhiyunService.extractZhiyunTokenFromCookieValue(
+          cookies[0].name,
+          cookies[0].value,
+        ),
+        isNull,
+      );
+      expect(
+        ZhiyunService.sanitizeZhiyunToken('{"id":123,"account":"demo"}'),
+        isNull,
+      );
+      // 签名 _token 能正确解包出纯 JWT
+      expect(
+        ZhiyunService.extractZhiyunTokenFromCookieValue(
+          cookies[1].name,
+          cookies[1].value,
+        ),
+        equals(sampleJwt),
+      );
+
+      // get-my-course-day 查询地址绝不包含会被服务端忽略并返回当天课表的 date= 参数
+      final uris = ZhiyunService.buildHomeDayUris(DateTime(2026, 12, 15, 8, 0));
+      expect(uris, isNotEmpty);
+      for (final uri in uris) {
+        expect(uri.queryParameters.containsKey('day'), isTrue);
+        expect(uri.queryParameters.containsKey('date'), isFalse);
+      }
+    });
   });
 
   group('ZhiyunService 课程名称与回放匹配逻辑测试', () {

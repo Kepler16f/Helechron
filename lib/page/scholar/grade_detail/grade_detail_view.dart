@@ -367,7 +367,7 @@ class _GradeDetailPageState extends State<GradeDetailPage> {
           onTap: () {
             Navigator.of(
               context,
-            ).push(CupertinoPageRoute(builder: (_) => WeightedGpaPage()));
+            ).push(AelPageRoute(builder: (_) => WeightedGpaPage()));
           },
         ),
         AelActionOption<void>(
@@ -376,7 +376,7 @@ class _GradeDetailPageState extends State<GradeDetailPage> {
           onTap: () {
             Navigator.of(
               context,
-            ).push(CupertinoPageRoute(builder: (_) => GpaSimulatorPage()));
+            ).push(AelPageRoute(builder: (_) => GpaSimulatorPage()));
           },
         ),
         AelActionOption<void>(
@@ -406,7 +406,7 @@ class _GradeDetailPageState extends State<GradeDetailPage> {
             onTap: () {
               Navigator.of(
                 context,
-              ).push(CupertinoPageRoute(builder: (_) => WeightedGpaPage()));
+              ).push(AelPageRoute(builder: (_) => WeightedGpaPage()));
             },
           ),
         ),
@@ -420,7 +420,7 @@ class _GradeDetailPageState extends State<GradeDetailPage> {
             onTap: () {
               Navigator.of(
                 context,
-              ).push(CupertinoPageRoute(builder: (_) => GpaSimulatorPage()));
+              ).push(AelPageRoute(builder: (_) => GpaSimulatorPage()));
             },
           ),
         ),

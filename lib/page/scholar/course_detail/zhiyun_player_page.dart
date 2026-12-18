@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:convert';
 import 'dart:io';
 
@@ -77,6 +78,7 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
   int _androidInlineRevision = 0;
   bool _openingAndroidFullscreen = false;
   bool _ohosPipActive = false;
+  bool _closingOnPop = false;
   final ZhiyunDesktopPlayerController _desktopPlayerController =
       ZhiyunDesktopPlayerController();
 
@@ -211,9 +213,12 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
   }
 
   void _scheduleSyncOhosInlineBounds() {
-    if (!PlatformFeatures.isOhos) return;
+    if (!PlatformFeatures.isOhos || _closingOnPop) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_inlinePlayerActive || !PlatformFeatures.isOhos) {
+      if (!mounted ||
+          _closingOnPop ||
+          !_inlinePlayerActive ||
+          !PlatformFeatures.isOhos) {
         return;
       }
       final rect = _measureInlineSlotRect();
@@ -972,7 +977,7 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
     }
     if (!mounted) return;
     await Navigator.of(context, rootNavigator: true).push(
-      CupertinoPageRoute(
+      AelPageRoute(
         builder: (ctx) => _FullscreenPptViewer(
           slides: _slides,
           initialIndex: index,
@@ -1619,10 +1624,24 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
   @override
   Widget build(BuildContext context) {
     final colors = AelTheme.colorsOf(context);
-    if (_inlinePlayerActive) {
+    if (_inlinePlayerActive && !_closingOnPop) {
       _scheduleSyncOhosInlineBounds();
     }
-    return LayoutBuilder(
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) return;
+        _closingOnPop = true;
+        if (PlatformFeatures.isDesktop) {
+          // 退回动画启动瞬间立即暂停 libmpv，避免 D3D11/ANGLE 纹理在转场帧中持续刷新引发撕裂。
+          unawaited(_desktopPlayerController.pause());
+        } else if (PlatformFeatures.isOhos &&
+            _inlinePlayerActive &&
+            !_ohosPipActive) {
+          // 非画中画态在退回瞬间立即收起鸿蒙原生叠层播放器（仍带 preserveIfPip 兜底保护画中画）。
+          OhosNativeService.instance.closeInAppVideoPlayer(preserveIfPip: true);
+        }
+      },
+      child: LayoutBuilder(
       builder: (context, constraints) {
         final isWide = AelResponsive.isWideBody(constraints.maxWidth);
         final segmentWidget = Padding(
@@ -1791,6 +1810,7 @@ class _ZhiyunPlayerPageState extends State<ZhiyunPlayerPage>
           ),
         );
       },
+      ),
     );
   }
 }
@@ -1945,7 +1965,9 @@ class _FullscreenPptViewerState extends State<_FullscreenPptViewer> {
     return CupertinoPageScaffold(
       backgroundColor: AelSemanticPalette.pureBlack,
       navigationBar: CupertinoNavigationBar(
-        backgroundColor: AelSemanticPalette.pureBlack.withValues(alpha: 0.8),
+        transitionBetweenRoutes: false,
+        automaticBackgroundVisibility: false,
+        backgroundColor: AelSemanticPalette.pureBlack,
         leading: Center(
           widthFactor: 1,
           child: AelCircleIconButton(

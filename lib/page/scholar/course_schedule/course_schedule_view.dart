@@ -79,55 +79,52 @@ class CourseSchedulePage extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Obx(
-            () => Hero(
-              tag: 'courseSchedule',
-              child: Row(
-                children: [
-                  Expanded(
-                    child: AelStatTile(
-                      label:
-                          '${_courseScheduleController.semester.firstHalfName}学期课时',
-                      value:
-                          '${_courseScheduleController.semester.firstHalfSessionCount}',
-                      unit: '节/两周',
-                      backgroundColor:
-                          _courseScheduleController.firstOrSecondSemester.value
-                          ? colors.primaryContainer
-                          : colors.tonalTileBg,
-                      valueColor:
-                          _courseScheduleController.firstOrSecondSemester.value
-                          ? colors.onPrimaryContainer
-                          : colors.textPrimary,
-                      onTap: () {
-                        _courseScheduleController.firstOrSecondSemester.value =
-                            true;
-                      },
-                    ),
+            () => Row(
+              children: [
+                Expanded(
+                  child: AelStatTile(
+                    label:
+                        '${_courseScheduleController.semester.firstHalfName}学期课时',
+                    value:
+                        '${_courseScheduleController.semester.firstHalfSessionCount}',
+                    unit: '节/两周',
+                    backgroundColor:
+                        _courseScheduleController.firstOrSecondSemester.value
+                        ? colors.primaryContainer
+                        : colors.tonalTileBg,
+                    valueColor:
+                        _courseScheduleController.firstOrSecondSemester.value
+                        ? colors.onPrimaryContainer
+                        : colors.textPrimary,
+                    onTap: () {
+                      _courseScheduleController.firstOrSecondSemester.value =
+                          true;
+                    },
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: AelStatTile(
-                      label:
-                          '${_courseScheduleController.semester.secondHalfName}学期课时',
-                      value:
-                          '${_courseScheduleController.semester.secondHalfSessionCount}',
-                      unit: '节/两周',
-                      backgroundColor:
-                          !_courseScheduleController.firstOrSecondSemester.value
-                          ? colors.primaryContainer
-                          : colors.tonalTileBg,
-                      valueColor:
-                          !_courseScheduleController.firstOrSecondSemester.value
-                          ? colors.onPrimaryContainer
-                          : colors.textPrimary,
-                      onTap: () {
-                        _courseScheduleController.firstOrSecondSemester.value =
-                            false;
-                      },
-                    ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: AelStatTile(
+                    label:
+                        '${_courseScheduleController.semester.secondHalfName}学期课时',
+                    value:
+                        '${_courseScheduleController.semester.secondHalfSessionCount}',
+                    unit: '节/两周',
+                    backgroundColor:
+                        !_courseScheduleController.firstOrSecondSemester.value
+                        ? colors.primaryContainer
+                        : colors.tonalTileBg,
+                    valueColor:
+                        !_courseScheduleController.firstOrSecondSemester.value
+                        ? colors.onPrimaryContainer
+                        : colors.textPrimary,
+                    onTap: () {
+                      _courseScheduleController.firstOrSecondSemester.value =
+                          false;
+                    },
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ],
@@ -428,7 +425,7 @@ class CourseSchedulePage extends StatelessWidget {
                 tone: AelChipTone.primary,
                 leadingIcon: AelIcons.file,
                 onTap: () => Navigator.of(context, rootNavigator: true).push(
-                  CupertinoPageRoute(
+                  AelPageRoute(
                     builder: (context) => const CurriculumPlanPage(),
                     title: '培养方案查看',
                   ),

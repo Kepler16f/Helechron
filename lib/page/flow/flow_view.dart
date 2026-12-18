@@ -147,7 +147,7 @@ class _FlowPageState extends State<FlowPage> {
   void _openPeriodDetail(BuildContext context, Period period) {
     if (!_canOpenCourseDetail(period)) return;
     Navigator.of(context, rootNavigator: true).push(
-      CupertinoPageRoute(
+      AelPageRoute(
         builder: (context) =>
             CourseDetailPage(courseId: period.fromUid, period: period),
       ),

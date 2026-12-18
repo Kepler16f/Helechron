@@ -1,9 +1,5 @@
 import 'package:flutter/cupertino.dart'
-    show
-        CupertinoPageScaffold,
-        CupertinoPageRoute,
-        CupertinoTextField,
-        OverlayVisibilityMode;
+    show CupertinoPageScaffold, CupertinoTextField, OverlayVisibilityMode;
 import 'package:flutter/material.dart' show Divider;
 import 'package:flutter/widgets.dart';
 
@@ -28,7 +24,7 @@ class PracticeScoreColumns extends StatelessWidget {
 
     void open(int categoryId) {
       Navigator.of(context).push(
-        CupertinoPageRoute<void>(
+        AelPageRoute<void>(
           builder: (_) => PracticeScorePage(
             scholar: scholar,
             initialCategoryId: categoryId,
@@ -597,7 +593,7 @@ class _PracticeScorePageState extends State<PracticeScorePage> {
 
   void _openDetail(BuildContext context, PracticeScoreItem item) {
     Navigator.of(context).push(
-      CupertinoPageRoute<void>(
+      AelPageRoute<void>(
         builder: (_) => PracticeScoreDetailPage(item: item),
       ),
     );

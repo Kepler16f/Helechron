@@ -52,7 +52,7 @@ class _OptionPageState extends State<OptionPage> {
     Navigator.of(
       context,
       rootNavigator: true,
-    ).push(CupertinoPageRoute(builder: builder));
+    ).push(AelPageRoute(builder: builder));
   }
 
   Text _trailingText(BuildContext context, String text, {Color? color}) {

@@ -1,5 +1,4 @@
-import 'package:flutter/cupertino.dart'
-    show CupertinoCheckbox, CupertinoPageRoute;
+import 'package:flutter/cupertino.dart' show CupertinoCheckbox;
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 
@@ -24,7 +23,7 @@ class GradeCard extends StatelessWidget {
   void _openCourseDetail(BuildContext context) {
     try {
       Navigator.of(context, rootNavigator: true).push(
-        CupertinoPageRoute(
+        AelPageRoute(
           builder: (_) =>
               CourseDetailPage(courseId: grade.id, showZhiyun: false),
         ),

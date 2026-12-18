@@ -736,7 +736,7 @@ class _CurriculumPlanPageState extends State<CurriculumPlanPage> {
                       GestureDetector(
                         onTap: () =>
                             Navigator.of(context, rootNavigator: true).push(
-                              CupertinoPageRoute(
+                              AelPageRoute(
                                 builder: (_) => PracticeScorePage(
                                   scholar: _c.scholar.value,
                                 ),
@@ -1559,7 +1559,7 @@ class _CurriculumPlanPageState extends State<CurriculumPlanPage> {
                         minSize: 24,
                         onPressed: () =>
                             Navigator.of(context, rootNavigator: true).push(
-                              CupertinoPageRoute(
+                              AelPageRoute(
                                 builder: (_) => PracticeScorePage(
                                   scholar: _c.scholar.value,
                                 ),

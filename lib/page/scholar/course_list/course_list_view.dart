@@ -1,6 +1,5 @@
 import 'package:extended_sliver/extended_sliver.dart';
-import 'package:flutter/cupertino.dart'
-    show CupertinoPageScaffold, CupertinoPageRoute;
+import 'package:flutter/cupertino.dart' show CupertinoPageScaffold;
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 
@@ -83,7 +82,7 @@ class CourseListPage extends StatelessWidget {
                     tone: AelChipTone.primary,
                     onTap: () =>
                         Navigator.of(context, rootNavigator: true).push(
-                          CupertinoPageRoute(
+                          AelPageRoute(
                             builder: (context) => const CurriculumPlanPage(),
                             title: '培养方案查看',
                           ),
@@ -92,15 +91,18 @@ class CourseListPage extends StatelessWidget {
                 ),
               ),
               SliverPinnedToBoxAdapter(
-                child: AelConstrainedWidth(
-                  maxWidth: AelBreakpointSpec.maxWideContentWidth,
-                  child: Padding(
-                    padding: const EdgeInsets.only(
-                      left: 16,
-                      right: 16,
-                      bottom: 10,
+                child: ColoredBox(
+                  color: colors.pageBg,
+                  child: AelConstrainedWidth(
+                    maxWidth: AelBreakpointSpec.maxWideContentWidth,
+                    child: Padding(
+                      padding: const EdgeInsets.only(
+                        left: 16,
+                        right: 16,
+                        bottom: 10,
+                      ),
+                      child: Obx(() => _semesterPicker(context)),
                     ),
-                    child: Obx(() => _semesterPicker(context)),
                   ),
                 ),
               ),

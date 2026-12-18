@@ -316,7 +316,7 @@ void showTodoSubmitSheet(
           isDefault: true,
           onTap: () {
             Navigator.of(context, rootNavigator: true).push(
-              CupertinoPageRoute(
+              AelPageRoute(
                 builder: (context) => HomeworkSubmissionPage(
                   activityId: aid,
                   courseId: cid,
@@ -368,7 +368,7 @@ class TodoCard extends StatelessWidget {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => Navigator.of(context, rootNavigator: true).push(
-        CupertinoPageRoute(
+        AelPageRoute(
           builder: (context) => HomeworkSubmissionPage(todo: todo),
         ),
       ),

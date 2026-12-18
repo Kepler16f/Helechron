@@ -12,6 +12,7 @@ import 'package:app_links/app_links.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'package:celechron/design/components/ael_page_route.dart';
 import 'package:celechron/design/theme/ael_theme_controller.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
 import 'package:celechron/http/zjuServices/network_defense.dart';
@@ -541,9 +542,22 @@ class _CelechronAppState extends State<CelechronApp>
           );
         },
         title: 'Helechron',
-        home: const HomePage(title: 'Helechron'),
         initialRoute: '/',
-        routes: {'/ecardpaypage': (context) => const ECardPayPage()},
+        onGenerateRoute: (settings) {
+          switch (settings.name) {
+            case '/ecardpaypage':
+              return AelPageRoute<void>(
+                settings: settings,
+                builder: (_) => const ECardPayPage(),
+              );
+            case '/':
+            default:
+              return AelPageRoute<void>(
+                settings: settings,
+                builder: (_) => const HomePage(title: 'Helechron'),
+              );
+          }
+        },
         debugShowCheckedModeBanner: false,
         navigatorKey: navigatorKey,
         navigatorObservers: [_nativeBarVisibilityObserver],

@@ -541,7 +541,7 @@ class _ECardPayPageState extends State<ECardPayPage>
                       cornerRadius: AelRadius.pill,
                       onPressed: () {
                         Navigator.of(context, rootNavigator: true).push(
-                          CupertinoPageRoute(
+                          AelPageRoute(
                             builder: (context) => const ECardBillPage(),
                           ),
                         );

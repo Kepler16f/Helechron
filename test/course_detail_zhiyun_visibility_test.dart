@@ -187,6 +187,107 @@ void main() {
     expect(match?['course_id'], '88221');
   });
 
+  test('课程级与未来节次入口在最近一次停课/机房课无排课时自动向前探测近期上课日，且未来节次不绑定旧 sub_id', () async {
+    final sem = Semester('2026-2027秋冬');
+    sem.addZjuCalendar({
+      'startEnd': ['2026-09-07', '2026-11-01', '2026-11-09', '2026-12-31'],
+      'sessionTime': [
+        [],
+        ['08:00', '08:45'],
+        ['08:50', '09:35'],
+        ['10:00', '10:45'],
+        ['10:50', '11:35'],
+      ],
+    });
+    sem.addSession(
+      Session.empty()
+        ..id = 'CS_PY_01'
+        ..name = 'Python程序设计'
+        ..teacher = '沈睿'
+        ..location = '紫金港东1A-301'
+        ..dayOfWeek = 2
+        ..time = [1, 2]
+        ..firstHalf = true
+        ..secondHalf = true
+        ..oddWeek = true
+        ..evenWeek = true,
+      sem.name,
+    );
+    final scholar = Scholar()..semesters = [sem];
+    Get.put<Rx<Scholar>>(scholar.obs, tag: 'scholar');
+    final course = sem.courses.values.first;
+    final pastPeriods = ZhiyunService.coursePeriods(
+      course,
+      semesterName: sem.name,
+    ).where((p) => !p.startTime.isAfter(DateTime.now())).toList();
+    expect(pastPeriods.length, greaterThanOrEqualTo(2));
+
+    final probed = <DateTime>[];
+    final secondDay = pastPeriods[1].startTime;
+
+    // 1. 课程级入口：最近一天返回空数组（例如机房实验课/停课），自动探测第 2 天并命中
+    final courseLevelMatch = await ZhiyunService.resolveHomeSession(
+      course: course,
+      semesterName: sem.name,
+      loadDay: (date) async {
+        probed.add(date);
+        if (date.year == secondDay.year &&
+            date.month == secondDay.month &&
+            date.day == secondDay.day) {
+          return [
+            {
+              'course_id': '86998',
+              'sub_id': '2009991',
+              'course_title': 'Python程序设计',
+              'start_at': secondDay.millisecondsSinceEpoch ~/ 1000,
+              'end_at':
+                  pastPeriods[1].endTime.millisecondsSinceEpoch ~/ 1000,
+              'status': '6',
+            },
+          ];
+        }
+        return [];
+      },
+    );
+    expect(probed.length, equals(2));
+    expect(courseLevelMatch?['course_id'], equals('86998'));
+
+    // 2. 点击该课程的未来节次（例如下周的课）：返回课程级 course_id 但剥离过往 sub_id
+    final futurePeriod = Period(
+      uid: 'py-future',
+      fromUid: 'CS_PY_01',
+      type: PeriodType.classes,
+      summary: 'Python程序设计',
+      startTime: DateTime.now().add(const Duration(days: 5)),
+      endTime: DateTime.now().add(const Duration(days: 5, minutes: 95)),
+    );
+    final futureMatch = await ZhiyunService.resolveHomeSession(
+      course: course,
+      period: futurePeriod,
+      semesterName: sem.name,
+      loadDay: (date) async {
+        if (date.year == secondDay.year &&
+            date.month == secondDay.month &&
+            date.day == secondDay.day) {
+          return [
+            {
+              'course_id': '86998',
+              'sub_id': '2009991',
+              'course_title': 'Python程序设计',
+              'start_at': secondDay.millisecondsSinceEpoch ~/ 1000,
+              'end_at':
+                  pastPeriods[1].endTime.millisecondsSinceEpoch ~/ 1000,
+              'status': '6',
+            },
+          ];
+        }
+        return [];
+      },
+    );
+    expect(futureMatch?['course_id'], equals('86998'));
+    expect(futureMatch?['sub_id'], isNull);
+  });
+
   testWidgets(
     'CourseDetailPage opened from Flow/Calendar mounts ZhiyunCard during class, pre-class window, and fallback by period.summary',
     (tester) async {

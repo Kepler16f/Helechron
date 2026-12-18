@@ -228,12 +228,19 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
         );
         list.addAll(tronItems);
 
-        final match = await ZhiyunService.resolveHomeSession(
+        var match = await ZhiyunService.resolveHomeSession(
           course: widget.course,
           period: widget.period,
           semesterName: widget.semesterName,
           preferredHalfTag: widget.preferredHalfTag,
         );
+        if (match == null && widget.period != null) {
+          match = await ZhiyunService.resolveHomeSession(
+            course: widget.course,
+            semesterName: widget.semesterName,
+            preferredHalfTag: widget.preferredHalfTag,
+          );
+        }
         final zhiyunCid = match?['course_id']?.toString();
         if (zhiyunCid != null && zhiyunCid.isNotEmpty) {
           final zyFiles = await ZhiyunService.fetchZhiyunCourseware(zhiyunCid);

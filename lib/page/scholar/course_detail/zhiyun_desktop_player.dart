@@ -60,6 +60,13 @@ class ZhiyunDesktopPlayerController {
     }
   }
 
+  Future<void> pause() async {
+    final p = _player;
+    if (p != null && p.state.playing) {
+      await p.pause();
+    }
+  }
+
   Future<void> seekTo(Duration target) async {
     final p = _player;
     if (p == null) return;
@@ -142,6 +149,7 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
   bool _muted = false;
   bool _buffering = true;
   bool _showControls = true;
+  bool _expandedPlayerOpen = false;
   String? _errorText;
   Timer? _hideControlsTimer;
   Timer? _prepareWatchdogTimer;
@@ -532,9 +540,12 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
       await DesktopWindowService.instance.setSystemFullScreen(true);
     }
     if (!context.mounted) return;
+    if (mounted) {
+      setState(() => _expandedPlayerOpen = true);
+    }
     try {
       await Navigator.of(context, rootNavigator: true).push(
-        CupertinoPageRoute<void>(
+        AelPageRoute<void>(
           fullscreenDialog: true,
           builder: (ctx) => _ZhiyunDesktopFullscreenPage(
             title: widget.title,
@@ -556,8 +567,10 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
       );
     } finally {
       await DesktopWindowService.instance.setSystemFullScreen(false);
+      if (mounted) {
+        setState(() => _expandedPlayerOpen = false);
+      }
     }
-    if (mounted) setState(() {});
   }
 
   @override
@@ -631,11 +644,13 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
                   },
                   onDoubleTap: () =>
                       _openExpandedPlayer(context, systemFullScreen: true),
-                  child: Video(
-                    controller: _videoController,
-                    controls: NoVideoControls,
-                    fill: Colors.black,
-                  ),
+                  child: _expandedPlayerOpen
+                      ? const ColoredBox(color: Colors.black)
+                      : Video(
+                          controller: _videoController,
+                          controls: NoVideoControls,
+                          fill: Colors.black,
+                        ),
                 ),
                 if (_buffering && _errorText == null)
                   const Center(
@@ -904,6 +919,11 @@ class _ZhiyunDesktopFullscreenPageState
     if (_isSystemFullScreen) {
       _isSystemFullScreen = false;
       await DesktopWindowService.instance.setSystemFullScreen(false);
+      // 等待 DWM 完成窗口几何恢复后的首帧合成，避免退回转场与 Win32 resize 竞争引发撕裂。
+      await WidgetsBinding.instance.endOfFrame.timeout(
+        const Duration(milliseconds: 64),
+        onTimeout: () {},
+      );
     }
     if (mounted) {
       Navigator.of(context).pop();

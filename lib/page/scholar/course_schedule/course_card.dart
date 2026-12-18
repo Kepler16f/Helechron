@@ -90,7 +90,7 @@ class _SessionCardState extends State<SessionCard>
       onTap: () async {
         if (widget.sessionList.length == 1) {
           Navigator.of(context).push(
-            CupertinoPageRoute(
+            AelPageRoute(
               builder: (context) => CourseDetailPage(
                 courseId: widget.sessionList[0].id,
                 courseName: widget.sessionList[0].name,
@@ -111,7 +111,7 @@ class _SessionCardState extends State<SessionCard>
                   icon: AelIcons.book,
                   onTap: () {
                     Navigator.of(context).push(
-                      CupertinoPageRoute(
+                      AelPageRoute(
                         builder: (context) => CourseDetailPage(
                           courseId: s.id,
                           courseName: s.name,
