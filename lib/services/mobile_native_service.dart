@@ -369,10 +369,12 @@ class MobileNativeService {
       final list = <Map<String, dynamic>>[];
       for (final f in files.take(maxCount)) {
         final path = f.path;
-        if (path == null) continue;
-        final Uint8List bytes = await File(path).readAsBytes();
-        if (bytes.isEmpty) continue;
-        list.add({'name': f.name, 'size': bytes.length, 'bytes': bytes});
+        if (path == null || path.isEmpty) continue;
+        final entity = File(path);
+        if (!await entity.exists()) continue;
+        final len = await entity.length();
+        if (len <= 0) continue;
+        list.add({'name': f.name, 'size': len, 'path': path});
       }
       return list;
     } catch (e) {
@@ -615,19 +617,62 @@ class MobileNativeService {
     'top.celechron.celechron/widget',
   );
   bool _widgetHandlerInstalled = false;
+  void Function(String target)? _widgetRouteCallback;
+  void Function()? _sharedFilesAvailableCallback;
 
-  void ensureWidgetHandler(void Function(String target) handler) {
+  void _ensureIncomingWidgetChannelInstalled() {
     if (_widgetHandlerInstalled) return;
     _widgetHandlerInstalled = true;
     _widgetChannel.setMethodCallHandler((call) async {
-      if (call.method == 'onWidgetRoute') {
-        final args = call.arguments;
-        if (args is Map && args['target'] is String) {
-          handler(args['target'] as String);
-        }
+      switch (call.method) {
+        case 'onWidgetRoute':
+          final args = call.arguments;
+          if (args is Map && args['target'] is String) {
+            _widgetRouteCallback?.call(args['target'] as String);
+          }
+          return null;
+        case 'onSharedFilesAvailable':
+          _sharedFilesAvailableCallback?.call();
+          return null;
       }
       return null;
     });
+  }
+
+  void ensureWidgetHandler(void Function(String target) handler) {
+    _widgetRouteCallback = handler;
+    _ensureIncomingWidgetChannelInstalled();
+  }
+
+  void installSharedFilesHandler(void Function() handler) {
+    _sharedFilesAvailableCallback = handler;
+    _ensureIncomingWidgetChannelInstalled();
+  }
+
+  Future<List<Map<String, dynamic>>> consumePendingSharedFiles() async {
+    if (!Platform.isAndroid && !Platform.isIOS) return const [];
+    try {
+      final raw = await _widgetChannel.invokeMethod<List<dynamic>>(
+        'consumePendingSharedFiles',
+      );
+      if (raw == null || raw.isEmpty) return const [];
+      final out = <Map<String, dynamic>>[];
+      for (final item in raw) {
+        if (item is Map) {
+          final name = item['name']?.toString() ?? '';
+          final path = item['path']?.toString() ?? '';
+          final size = (item['size'] as num?)?.toInt() ?? 0;
+          if (name.isNotEmpty && path.isNotEmpty && size > 0) {
+            out.add({'name': name, 'size': size, 'path': path});
+          }
+        }
+      }
+      return out;
+    } on PlatformException {
+      return const [];
+    } on MissingPluginException {
+      return const [];
+    }
   }
 
   Future<void> updateCourseWidget({

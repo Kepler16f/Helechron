@@ -38,6 +38,8 @@ class HomeworkSubmissionPage extends StatefulWidget {
   final String? title;
   final String? submitUrl;
   final bool embedded;
+  final List<Map<String, dynamic>>? initialAttachments;
+  final bool autoPromptSubmit;
 
   const HomeworkSubmissionPage({
     super.key,
@@ -48,6 +50,8 @@ class HomeworkSubmissionPage extends StatefulWidget {
     this.title,
     this.submitUrl,
     this.embedded = false,
+    this.initialAttachments,
+    this.autoPromptSubmit = false,
   });
 
   /// 计算多附件上传阶段的归一化按钮进度值（0.04 ~ 0.90 留给上传，0.94+ 留给最终提交）
@@ -299,6 +303,55 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
   bool _isSubmitting = false;
   double _submitProgress = 0.0;
   String? _submittingStatusText;
+  bool _hasTriggeredAutoPrompt = false;
+
+  int _resolveAttachmentSize(Map<String, dynamic> attachment) {
+    final explicitSize = (attachment['size'] as num?)?.toInt();
+    if (explicitSize != null && explicitSize > 0) return explicitSize;
+    final bytes = attachment['bytes'];
+    if (bytes is Uint8List) return bytes.length;
+    if (bytes is List<int>) return bytes.length;
+    final path = attachment['path']?.toString();
+    if (path != null && path.isNotEmpty) {
+      try {
+        final f = File(path);
+        if (f.existsSync()) return f.lengthSync();
+      } catch (_) {}
+    }
+    return 0;
+  }
+
+  void _mergeIncomingAttachments(Iterable<Map<String, dynamic>> incoming) {
+    for (final raw in incoming) {
+      final name = raw['name']?.toString().trim() ?? '';
+      if (name.isEmpty) continue;
+      final size = _resolveAttachmentSize(raw);
+      final path = raw['path']?.toString();
+      final bytes = raw['bytes'];
+      if (size <= 0 &&
+          (path == null || path.isEmpty) &&
+          (bytes is! List<int> || bytes.isEmpty)) {
+        continue;
+      }
+      final normalized = <String, dynamic>{
+        'name': name,
+        'size': size,
+        if (path != null && path.isNotEmpty) 'path': path,
+        if (bytes is Uint8List)
+          'bytes': bytes
+        else if (bytes is List<int>)
+          'bytes': Uint8List.fromList(bytes),
+      };
+      final existingIdx = _selectedAttachments.indexWhere(
+        (a) => a['name'] == name && _resolveAttachmentSize(a) == size,
+      );
+      if (existingIdx >= 0) {
+        _selectedAttachments[existingIdx] = normalized;
+      } else {
+        _selectedAttachments.add(normalized);
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -420,6 +473,11 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
           _isSubmitted = true;
         }
       }
+    }
+
+    if (widget.initialAttachments != null &&
+        widget.initialAttachments!.isNotEmpty) {
+      _mergeIncomingAttachments(widget.initialAttachments!);
     }
   }
 
@@ -581,6 +639,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
           _teacherComment = teacherComment;
         });
         await _refreshAttachmentDownloadStates();
+        _maybeTriggerAutoPromptSubmit();
       }
     } catch (e) {
       client.close(force: true);
@@ -673,6 +732,96 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
     }
   }
 
+  void _maybeTriggerAutoPromptSubmit() {
+    if (_hasTriggeredAutoPrompt ||
+        !widget.autoPromptSubmit ||
+        _selectedAttachments.isEmpty ||
+        !mounted ||
+        _isQuiz ||
+        _errorMessage != null) {
+      return;
+    }
+    _hasTriggeredAutoPrompt = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || _isSubmitting || _selectedAttachments.isEmpty) return;
+      if (!_isSubmitted) {
+        await _submitHomework();
+      } else if (_allowRetract && _score == null) {
+        final shouldRetract = await showAelConfirmDialog(
+          context: context,
+          title: '作业已提交，是否撤回重交？',
+          message:
+              '该作业当前处于已提交状态，分享的 ${_selectedAttachments.length} 个新附件已为您预挂载。\n\n'
+              '若继续，将先撤回原提交记录，随后弹出新附件提交确认框（您也可取消以先补充留言）。',
+          confirmLabel: '撤回并继续',
+          isDestructive: true,
+        );
+        if (shouldRetract && mounted) {
+          final retracted = await _performRetractForResubmit();
+          if (retracted && mounted && !_isSubmitted) {
+            await _submitHomework();
+          }
+        }
+      }
+    });
+  }
+
+  Future<bool> _performRetractForResubmit() async {
+    setState(() => _isSubmitting = true);
+    final subId = _latestSubmission?['id']?.toString() ?? '';
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15);
+    applyZjuNetworkDefense(
+      client,
+      connectionTimeout: const Duration(seconds: 15),
+    );
+    try {
+      final success = await Courses.retractHomework(
+        client,
+        submissionId: subId,
+        activityId: _resolvedActivityId,
+      );
+      client.close(force: true);
+      if (success) {
+        TodoTaskSync.recordHomeworkStatus(
+          _resolvedActivityId!,
+          completeness: 'incomplete',
+          clearIfIncomplete: true,
+        );
+        _syncTaskStatusLocally(false, null);
+        if (mounted) {
+          setState(() {
+            _isSubmitting = false;
+            _isSubmitted = false;
+          });
+        }
+        return true;
+      }
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+        await showAelAlertDialog(
+          context: context,
+          title: '撤回失败',
+          message: '学在浙大接口未允许撤回，可能是教师已开始批改或已过允许撤回时间。',
+          confirmLabel: '好的',
+        );
+      }
+      return false;
+    } catch (e) {
+      client.close(force: true);
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+        await showAelAlertDialog(
+          context: context,
+          title: '撤回失败',
+          message: '$e',
+          confirmLabel: '好的',
+        );
+      }
+      return false;
+    }
+  }
+
   Future<void> _handleDroppedFiles(DropDoneDetails details) async {
     if (_isSubmitting || details.files.isEmpty) return;
     final added = <Map<String, dynamic>>[];
@@ -680,28 +829,19 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
       try {
         final f = File(xfile.path);
         if (!await f.exists()) continue;
-        final bytes = await f.readAsBytes();
-        if (bytes.isEmpty) continue;
+        final len = await f.length();
+        if (len <= 0) continue;
         final name = xfile.name.isNotEmpty
             ? xfile.name
             : xfile.path.split(Platform.pathSeparator).last;
-        added.add({'name': name, 'size': bytes.length, 'bytes': bytes});
+        added.add({'name': name, 'size': len, 'path': xfile.path});
       } catch (e) {
         debugPrint('handleDroppedFiles error: $e');
       }
     }
     if (added.isEmpty || !mounted) return;
     setState(() {
-      for (final item in added) {
-        final name = item['name'] as String;
-        final size = item['size'] as int;
-        final alreadyAdded = _selectedAttachments.any(
-          (a) => a['name'] == name && a['size'] == size,
-        );
-        if (!alreadyAdded) {
-          _selectedAttachments.add(item);
-        }
-      }
+      _mergeIncomingAttachments(added);
     });
   }
 
@@ -714,16 +854,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
       if (pickedList.isNotEmpty) {
         if (mounted) {
           setState(() {
-            for (final item in pickedList) {
-              final name = item['name'] as String;
-              final size = item['size'] as int;
-              final alreadyAdded = _selectedAttachments.any(
-                (a) => a['name'] == name && a['size'] == size,
-              );
-              if (!alreadyAdded) {
-                _selectedAttachments.add(item);
-              }
-            }
+            _mergeIncomingAttachments(pickedList);
           });
         }
         return;
@@ -757,7 +888,9 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
     String confirmFileList = '';
     if (_selectedAttachments.isNotEmpty) {
       final listStr = _selectedAttachments
-          .map((f) => '• ${f['name']} (${_formatFileSize(f['size'] as int)})')
+          .map(
+            (f) => '• ${f['name']} (${_formatFileSize(_resolveAttachmentSize(f))})',
+          )
           .join('\n');
       confirmFileList =
           '待上传附件 (${_selectedAttachments.length} 个)：\n$listStr\n\n';
@@ -776,10 +909,10 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
     if (!confirmed) return;
 
     final hasAttachments = _selectedAttachments.isNotEmpty;
-    final totalBytes = _selectedAttachments.fold<int>(0, (sum, f) {
-      final b = f['bytes'] as Uint8List;
-      return sum + b.length;
-    });
+    final totalBytes = _selectedAttachments.fold<int>(
+      0,
+      (sum, f) => sum + _resolveAttachmentSize(f),
+    );
 
     setState(() {
       _isSubmitting = true;
@@ -802,14 +935,16 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
       for (int i = 0; i < _selectedAttachments.length; i++) {
         final file = _selectedAttachments[i];
         final name = file['name'] as String;
-        final bytes = file['bytes'] as Uint8List;
+        final path = file['path']?.toString();
+        final bytes = file['bytes'] as Uint8List?;
+        final fileLen = _resolveAttachmentSize(file);
         var maxSentForCurrentFile = 0;
 
         if (mounted) {
           final initProgress = HomeworkSubmissionPage.computeUploadProgress(
             uploadedBytesBefore: uploadedBytesBefore,
             currentFileSentBytes: 0,
-            currentFileTotalBytes: bytes.length,
+            currentFileTotalBytes: fileLen,
             totalBytes: totalBytes,
             fileIndex: i,
             fileCount: _selectedAttachments.length,
@@ -826,7 +961,9 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
         final uploadId = await Courses.uploadSubmissionFile(
           client,
           fileName: name,
+          filePath: path,
           fileBytes: bytes,
+          fileSize: fileLen,
           activityId: _resolvedActivityId,
           courseId: _resolvedCourseId,
           onProgress: (sentBytes, fileTotal) {
@@ -877,9 +1014,14 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
         );
         if (uploadId != null) {
           uploadIds.add(uploadId);
-          uploadedBytesBefore += bytes.length;
+          uploadedBytesBefore += fileLen;
         } else {
-          throw Exception('附件 "$name" 上传至学在浙大失败，请检查网络或在网页端提交');
+          final errReason = Courses.lastUploadError;
+          throw Exception(
+            errReason != null && errReason.isNotEmpty
+                ? '附件 "$name" 上传失败（$errReason）'
+                : '附件 "$name" 上传至学在浙大失败，请检查网络或在网页端提交',
+          );
         }
       }
 
@@ -929,7 +1071,12 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
           _loadData();
         }
       } else {
-        throw Exception('学在浙大服务器返回提交未成功，请稍后再试');
+        final subErr = Courses.lastSubmitError;
+        throw Exception(
+          subErr != null && subErr.isNotEmpty
+              ? '学在浙大服务器返回提交未成功（$subErr）'
+              : '学在浙大服务器返回提交未成功，请稍后再试',
+        );
       }
     } catch (e) {
       client.close(force: true);
@@ -2019,6 +2166,36 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
               ),
             ),
             const SizedBox(height: 12),
+            if (_selectedAttachments.isNotEmpty) ...[
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: colors.infoContainer,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      AelIcons.info,
+                      size: 16,
+                      color: colors.onInfoContainer,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '已预挂载 ${_selectedAttachments.length} 个新附件；先点击下方撤回当前提交即可直接上传替换。',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.35,
+                          color: colors.onInfoContainer,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
             if (_allowRetract && _score == null) ...[
               AelButton(
                 expanded: true,

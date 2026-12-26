@@ -263,6 +263,14 @@ class FileDownloadShareHelper {
 
     if (choice == null) return null;
     if (choice == 'pick') {
+      if (PlatformFeatures.isDesktop) {
+        // 等待 AelDialog 退场遮罩动画（260ms）完全结束再拉起 Win32 原生模态目录选择窗，避免半透明遮罩卡在模态循环中闪烁。
+        await Future<void>.delayed(const Duration(milliseconds: 280));
+        await WidgetsBinding.instance.endOfFrame.timeout(
+          const Duration(milliseconds: 64),
+          onTimeout: () {},
+        );
+      }
       final picked = await OhosNativeService.instance.pickDirectory();
       if (picked == null || picked.trim().isEmpty) return null;
       final trimmed = picked.trim();
@@ -349,6 +357,14 @@ class FileDownloadShareHelper {
 
     if (choice == null) return null;
     if (choice == 'pick') {
+      if (PlatformFeatures.isDesktop) {
+        // 等待 AelDialog 退场遮罩动画（260ms）完全结束再拉起 Win32 原生模态目录选择窗，避免半透明遮罩卡在模态循环中闪烁。
+        await Future<void>.delayed(const Duration(milliseconds: 280));
+        await WidgetsBinding.instance.endOfFrame.timeout(
+          const Duration(milliseconds: 64),
+          onTimeout: () {},
+        );
+      }
       final picked = await OhosNativeService.instance.pickDirectory();
       if (picked == null || picked.trim().isEmpty) return null;
       final trimmed = picked.trim();

@@ -68,6 +68,7 @@ ENFORCED_FILES = [
     "lib/design/persistent_headers.dart",
     "lib/design/app_notification.dart",
     "lib/design/captcha_input.dart",
+    "lib/services/shared_homework_service.dart",
 ]
 
 FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [

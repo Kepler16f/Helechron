@@ -119,6 +119,7 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
 
   final List<_GeneratedLessonResource> _lessons = [];
   final Set<String> _selectedSubIds = {};
+  final ScrollController _scrollController = ScrollController();
   bool _ascending = true;
 
   String _saveDir = '';
@@ -163,17 +164,18 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
   void dispose() {
     _loadGeneration++;
     _cancelRequested = true;
+    _scrollController.dispose();
     super.dispose();
   }
 
   Future<void> _initAndLoad({required bool forceRefresh}) async {
     final gen = ++_loadGeneration;
-    await _initSaveDir();
+    await _initSaveDir(notify: !_loadingCatalogue);
     if (!mounted || gen != _loadGeneration) return;
     await _loadGeneratedLessons(forceRefresh: forceRefresh, gen: gen);
   }
 
-  Future<void> _initSaveDir() async {
+  Future<void> _initSaveDir({bool notify = true}) async {
     if (_isCustomSaveDir && _saveDir.isNotEmpty) return;
     var dir = '';
     if (Get.isRegistered<Option>(tag: 'option')) {
@@ -183,10 +185,13 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
       final doc = await getApplicationDocumentsDirectory();
       dir = '${doc.path}/courseware';
     }
-    if (mounted) {
+    if (!mounted || _saveDir == dir) return;
+    if (notify) {
       setState(() {
         _saveDir = dir;
       });
+    } else {
+      _saveDir = dir;
     }
   }
 
@@ -213,7 +218,18 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
     return _isSubtitleMode ? '${baseName}_语音字幕.txt' : '${baseName}_切片课件.zip';
   }
 
-  Future<String?> _findLocalFile(_GeneratedLessonResource lesson) async {
+  Future<String> _resolveCachedDefaultDir() async {
+    try {
+      return await FileDownloadShareHelper.resolveDefaultSaveDir();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<String?> _findLocalFile(
+    _GeneratedLessonResource lesson, {
+    String? cachedDefaultDir,
+  }) async {
     try {
       final rec = await FileDownloadShareHelper.getDownloadRecordAny(
         _recordAliases(lesson),
@@ -231,15 +247,13 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
           !_saveDir.startsWith('file://'))
         _saveDir,
     ];
-    try {
-      final defaultDir = await FileDownloadShareHelper.resolveDefaultSaveDir();
-      if (defaultDir.isNotEmpty &&
-          !defaultDir.startsWith('content://') &&
-          !defaultDir.startsWith('file://') &&
-          !candidateDirs.contains(defaultDir)) {
-        candidateDirs.add(defaultDir);
-      }
-    } catch (_) {}
+    final defaultDir = cachedDefaultDir ?? await _resolveCachedDefaultDir();
+    if (defaultDir.isNotEmpty &&
+        !defaultDir.startsWith('content://') &&
+        !defaultDir.startsWith('file://') &&
+        !candidateDirs.contains(defaultDir)) {
+      candidateDirs.add(defaultDir);
+    }
 
     final candidateNames = <String>[
       _buildFileName(lesson),
@@ -260,8 +274,12 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
   }
 
   Future<void> _refreshLocalStatuses() async {
+    final cachedDefaultDir = await _resolveCachedDefaultDir();
     for (final lesson in _lessons) {
-      lesson.localFilePath = await _findLocalFile(lesson);
+      lesson.localFilePath = await _findLocalFile(
+        lesson,
+        cachedDefaultDir: cachedDefaultDir,
+      );
     }
     if (mounted) {
       setState(() {});
@@ -308,7 +326,15 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
     required bool forceRefresh,
     required int gen,
   }) async {
-    if (mounted) {
+    if (mounted &&
+        (!_loadingCatalogue ||
+            _probing ||
+            _probedCount != 0 ||
+            _totalCandidates != 0 ||
+            _probeErrorCount != 0 ||
+            _fatalError != null ||
+            _lessons.isNotEmpty ||
+            _selectedSubIds.isNotEmpty)) {
       setState(() {
         _loadingCatalogue = true;
         _probing = false;
@@ -353,6 +379,9 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
         return;
       }
 
+      final cachedDefaultDir = await _resolveCachedDefaultDir();
+      if (!mounted || gen != _loadGeneration) return;
+
       setState(() {
         _loadingCatalogue = false;
         _probing = true;
@@ -368,12 +397,18 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
             : candidates.length;
         final batch = candidates.sublist(i, end);
 
-        await Future.wait(
+        final batchResults = await Future.wait(
           batch.map((item) async {
             final sid =
                 (item['sub_id']?.toString() ?? item['id']?.toString() ?? '')
                     .trim();
-            if (sid.isEmpty) return;
+            if (sid.isEmpty) {
+              return (
+                processed: false,
+                verified: null as _GeneratedLessonResource?,
+                hadError: false,
+              );
+            }
             final title =
                 (item['title']?.toString() ??
                         item['sub_title']?.toString() ??
@@ -425,21 +460,33 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
             }
 
             if (verified != null) {
-              verified.localFilePath = await _findLocalFile(verified);
+              verified.localFilePath = await _findLocalFile(
+                verified,
+                cachedDefaultDir: cachedDefaultDir,
+              );
             }
 
-            if (!mounted || gen != _loadGeneration) return;
-            setState(() {
-              _probedCount++;
-              if (verified != null) {
-                _lessons.add(verified);
-                _sortLessonsInPlace();
-              } else if (hadError) {
-                _probeErrorCount++;
-              }
-            });
+            return (processed: true, verified: verified, hadError: hadError);
           }),
         );
+
+        if (!mounted || gen != _loadGeneration) return;
+        setState(() {
+          var addedAny = false;
+          for (final res in batchResults) {
+            if (!res.processed) continue;
+            _probedCount++;
+            if (res.verified != null) {
+              _lessons.add(res.verified!);
+              addedAny = true;
+            } else if (res.hadError) {
+              _probeErrorCount++;
+            }
+          }
+          if (addedAny) {
+            _sortLessonsInPlace();
+          }
+        });
       }
 
       if (!mounted || gen != _loadGeneration) return;
@@ -1129,11 +1176,13 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
                   ),
                   const SizedBox(width: 8),
                   if (_loadingCatalogue || _probing)
-                    const SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: Center(
-                        child: CupertinoActivityIndicator(radius: 9),
+                    const RepaintBoundary(
+                      child: SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: Center(
+                          child: CupertinoActivityIndicator(radius: 9),
+                        ),
                       ),
                     )
                   else
@@ -1151,11 +1200,12 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
             ),
 
             // 顶部课程概览与多选操作工具栏
-            AelConstrainedWidth(
-              maxWidth: AelBreakpointSpec.maxDetailWidth,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-                child: AelSectionCard(
+            RepaintBoundary(
+              child: AelConstrainedWidth(
+                maxWidth: AelBreakpointSpec.maxDetailWidth,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                  child: AelSectionCard(
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -1291,13 +1341,14 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
                   ),
                 ),
               ),
+              ),
             ),
 
             // 主列表区域
             Expanded(child: _buildBody(context, colors)),
 
             // 底部固定操作栏
-            _buildBottomBar(context, colors),
+            RepaintBoundary(child: _buildBottomBar(context, colors)),
           ],
         ),
       ),
@@ -1325,15 +1376,19 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
     final resourceName = _isSubtitleMode ? '语音转写字幕' : 'PPT 切片课件';
     final accent = _accentColor(colors);
 
-    if (_loadingCatalogue) {
+    if (_loadingCatalogue || (_probing && _lessons.isEmpty)) {
       return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const CupertinoActivityIndicator(radius: 13),
+            const RepaintBoundary(
+              child: CupertinoActivityIndicator(radius: 13),
+            ),
             const SizedBox(height: 12),
             Text(
-              '正在读取课程目录并筛选已录制课节...',
+              _loadingCatalogue
+                  ? '正在读取课程目录并筛选已录制课节...'
+                  : '正在检测已生成$resourceName的课节（$_probedCount/$_totalCandidates）...',
               style: TextStyle(fontSize: 13.5, color: colors.textSecondary),
             ),
           ],
@@ -1374,9 +1429,22 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
       );
     }
 
+    final selectedCardBg = Color.alphaBlend(
+      colors.primaryContainer.withValues(alpha: 0.35),
+      colors.cardBg,
+    );
+
     return ListView.separated(
+      controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
       itemCount: _lessons.length,
+      findItemIndexCallback: (Key key) {
+        if (key is ValueKey<String>) {
+          final idx = _lessons.indexWhere((l) => l.subId == key.value);
+          return idx >= 0 ? idx : null;
+        }
+        return null;
+      },
       separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (ctx, idx) {
         final lesson = _lessons[idx];
@@ -1385,14 +1453,13 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
         final isDownloaded = lesson.localFilePath != null;
 
         return AelConstrainedWidth(
+          key: ValueKey<String>(lesson.subId),
           maxWidth: AelBreakpointSpec.maxDetailWidth,
           child: AelSectionCard(
             onTap: () => _toggleSelection(lesson.subId),
             cornerRadius: AelRadius.tile,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            backgroundColor: isSelected
-                ? colors.primaryContainer.withValues(alpha: 0.35)
-                : colors.cardBg,
+            backgroundColor: isSelected ? selectedCardBg : colors.cardBg,
             child: Row(
               children: [
                 // 左侧勾选框
@@ -1453,9 +1520,11 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
                 // 右侧仅在下载中或已下载时显示状态/快捷打开（避免与底部全局「仅下载 / 分享」重复）
                 if (isBusy) ...[
                   const SizedBox(width: 8),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 6),
-                    child: CupertinoActivityIndicator(radius: 8),
+                  const RepaintBoundary(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 6),
+                      child: CupertinoActivityIndicator(radius: 8),
+                    ),
                   ),
                 ] else if (isDownloaded) ...[
                   const SizedBox(width: 8),
@@ -1484,32 +1553,32 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
     required Color fg,
     required VoidCallback? onTap,
   }) {
+    final disabled = onTap == null;
+    final effectiveBg = disabled ? bg.withValues(alpha: 0.5) : bg;
+    final effectiveFg = disabled ? fg.withValues(alpha: 0.5) : fg;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Opacity(
-        opacity: onTap == null ? 0.5 : 1,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 12.5, color: fg),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: fg,
-                ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: effectiveBg,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 12.5, color: effectiveFg),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: effectiveFg,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1583,7 +1652,9 @@ class _ZhiyunResourceBatchPageState extends State<ZhiyunResourceBatchPage> {
                 if (_isBatchProcessing) ...[
                   Row(
                     children: [
-                      const CupertinoActivityIndicator(radius: 8),
+                      const RepaintBoundary(
+                        child: CupertinoActivityIndicator(radius: 8),
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Column(

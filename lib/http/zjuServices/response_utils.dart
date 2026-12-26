@@ -34,7 +34,7 @@ String responseSummary(String body) {
     if (decoded is String) return '<JSON字符串；长度=${decoded.length}>';
     return '<JSON标量；类型=${decoded.runtimeType}>';
   } on FormatException {
-    if (_looksLikeHtml(trimmed)) return '<HTML响应；长度=${trimmed.length}>';
+    if (looksLikeHtml(trimmed)) return '<HTML响应；长度=${trimmed.length}>';
     return '<文本响应；长度=${trimmed.length}>';
   }
 }
@@ -55,7 +55,7 @@ bool locationIndicatesAuthenticationFailure(String? location) {
       normalized.contains('auth/realms/zju');
 }
 
-bool _looksLikeHtml(String body) {
+bool looksLikeHtml(String body) {
   final normalized = body.trimLeft().toLowerCase();
   return normalized.startsWith('<!doctype html') ||
       normalized.startsWith('<html') ||
@@ -193,7 +193,7 @@ void validateResponse({
       details: debugDetails,
     );
   }
-  if (expectJson && _looksLikeHtml(body)) {
+  if (expectJson && looksLikeHtml(body)) {
     throw ExceptionWithMessage(
       '$context：接口返回了 HTML，无法解析业务数据',
       details: debugDetails,
@@ -251,7 +251,7 @@ Object? decodeJsonValue(String body, {required String context}) {
   if (body.trim().isEmpty) {
     throw ExceptionWithMessage('$context；无法解析 JSON：响应为空');
   }
-  if (_looksLikeHtml(body)) {
+  if (looksLikeHtml(body)) {
     if (bodyIndicatesAuthenticationFailure(body)) {
       throw LoginExpiredException(
         '$context；登录态已失效，返回了 HTML 登录页',

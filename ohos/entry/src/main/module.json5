@@ -38,6 +38,28 @@
             "actions": [
               "action.system.home"
             ]
+          },
+          {
+            "actions": [
+              "ohos.want.action.sendData"
+            ],
+            "uris": [
+              {
+                "scheme": "file",
+                "utd": "general.file",
+                "maxFileSupported": 20
+              },
+              {
+                "scheme": "file",
+                "utd": "general.object",
+                "maxFileSupported": 20
+              },
+              {
+                "scheme": "content",
+                "utd": "general.object",
+                "maxFileSupported": 20
+              }
+            ]
           }
         ]
       },

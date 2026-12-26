@@ -488,7 +488,7 @@ class OhosNativeService {
   }
 
   /// 打开系统文档选择器选择任意文件（作业提交附件用）。
-  /// 返回包含 {'name': String, 'size': int, 'bytes': Uint8List} 的 Map；
+  /// 返回包含 {'name': String, 'size': int, 'path': String?, 'bytes': Uint8List?} 的 Map；
   /// 用户取消、通道不可用或选择失败时返回 null。
   Future<Map<String, dynamic>?> pickAnyFile() async {
     if (PlatformFeatures.isDesktop) {
@@ -509,9 +509,18 @@ class OhosNativeService {
       if (result == null) return null;
       final name = result['name']?.toString() ?? '';
       final size = (result['size'] as num?)?.toInt() ?? 0;
+      final path = result['path']?.toString();
       final bytes = result['bytes'] as Uint8List?;
-      if (name.isNotEmpty && bytes != null) {
-        return {'name': name, 'size': size, 'bytes': bytes};
+      if (name.isNotEmpty &&
+          size > 0 &&
+          ((path != null && path.isNotEmpty) ||
+              (bytes != null && bytes.isNotEmpty))) {
+        return {
+          'name': name,
+          'size': size,
+          if (path != null && path.isNotEmpty) 'path': path,
+          if (bytes != null && bytes.isNotEmpty) 'bytes': bytes,
+        };
       }
       return null;
     } on PlatformException catch (e) {
@@ -525,7 +534,7 @@ class OhosNativeService {
   }
 
   /// 打开系统文档选择器选择任意文件（作业提交附件用，支持单选与一次多选）。
-  /// 返回包含 [{'name': String, 'size': int, 'bytes': Uint8List}, ...] 的列表；
+  /// 返回包含 [{'name': String, 'size': int, 'path': String?, 'bytes': Uint8List?}, ...] 的列表；
   /// 用户取消、通道不可用或选择失败时返回空列表 []。
   Future<List<Map<String, dynamic>>> pickAnyFiles({int maxCount = 10}) async {
     if (PlatformFeatures.isDesktop) {
@@ -552,9 +561,18 @@ class OhosNativeService {
         if (item is Map) {
           final name = item['name']?.toString() ?? '';
           final size = (item['size'] as num?)?.toInt() ?? 0;
+          final path = item['path']?.toString();
           final bytes = item['bytes'] as Uint8List?;
-          if (name.isNotEmpty && bytes != null && bytes.isNotEmpty) {
-            list.add({'name': name, 'size': size, 'bytes': bytes});
+          if (name.isNotEmpty &&
+              size > 0 &&
+              ((path != null && path.isNotEmpty) ||
+                  (bytes != null && bytes.isNotEmpty))) {
+            list.add({
+              'name': name,
+              'size': size,
+              if (path != null && path.isNotEmpty) 'path': path,
+              if (bytes != null && bytes.isNotEmpty) 'bytes': bytes,
+            });
           }
         }
       }
@@ -924,6 +942,7 @@ class OhosNativeService {
   static Future<bool> Function()? _backPressedHandler;
   static void Function()? _inAppVideoClosedHandler;
   static void Function(bool active)? _inAppVideoPipHandler;
+  static void Function()? _sharedFilesAvailableHandler;
   static bool _routeHandlerInstalled = false;
 
   /// 注册小组件点击跳转回调（原生 -> Dart）。
@@ -931,6 +950,15 @@ class OhosNativeService {
     _widgetRouteHandler = handler;
     if (PlatformFeatures.usesFlutterPlugins) {
       MobileNativeService.instance.ensureWidgetHandler(handler);
+    }
+    _ensureIncomingHandlerInstalled();
+  }
+
+  /// 注册系统分享面板传入文件就绪通知回调（原生 -> Dart）。
+  void installSharedFilesHandler(void Function() handler) {
+    _sharedFilesAvailableHandler = handler;
+    if (PlatformFeatures.usesFlutterPlugins) {
+      MobileNativeService.instance.installSharedFilesHandler(handler);
     }
     _ensureIncomingHandlerInstalled();
   }
@@ -1002,6 +1030,9 @@ class OhosNativeService {
             _inAppVideoPipHandler?.call(pipArgs['active'] == true);
           }
           return null;
+        case 'onSharedFilesAvailable':
+          _sharedFilesAvailableHandler?.call();
+          return null;
         default:
           throw MissingPluginException(
             'Unsupported native method: ${call.method}',
@@ -1027,6 +1058,37 @@ class OhosNativeService {
       return null;
     } on MissingPluginException {
       return null;
+    }
+  }
+
+  /// 领取冷启动或后台分享时由系统分享面板传入并已转存至沙箱的作业附件列表。
+  Future<List<Map<String, dynamic>>> consumePendingSharedFiles() async {
+    if (PlatformFeatures.isDesktop) return const [];
+    if (PlatformFeatures.usesFlutterPlugins) {
+      return MobileNativeService.instance.consumePendingSharedFiles();
+    }
+    try {
+      final raw = await _channel.invokeMethod<List<dynamic>>(
+        'consumePendingSharedFiles',
+      );
+      if (raw == null || raw.isEmpty) return const [];
+      final out = <Map<String, dynamic>>[];
+      for (final item in raw) {
+        if (item is Map) {
+          final name = item['name']?.toString() ?? '';
+          final path = item['path']?.toString() ?? '';
+          final size = (item['size'] as num?)?.toInt() ?? 0;
+          if (name.isNotEmpty && path.isNotEmpty && size > 0) {
+            out.add({'name': name, 'size': size, 'path': path});
+          }
+        }
+      }
+      return out;
+    } on PlatformException catch (e) {
+      debugPrint('consumePendingSharedFiles failed: $e');
+      return const [];
+    } on MissingPluginException {
+      return const [];
     }
   }
 

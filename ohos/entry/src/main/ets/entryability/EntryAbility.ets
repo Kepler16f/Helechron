@@ -50,10 +50,17 @@ interface PickedTextFile {
   content: string;
 }
 
+interface SharedUriCandidate {
+  uri: string;
+  title: string;
+}
+
 export default class EntryAbility extends FlutterAbility {
   private methodChannel: MethodChannel | null = null;
   private samplePayload: CalendarEventPayload | null = null;
   private pendingRoute: string = '';
+  private pendingSharedFiles: Array<Record<string, Object>> = [];
+  private sharedFileSeq: number = 0;
   private windowStage: window.WindowStage | null = null;
 
   configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -109,6 +116,8 @@ export default class EntryAbility extends FlutterAbility {
 
     // 冷启动时若由小组件拉起，记录目标路由，等待 Dart 侧主动领取
     this.captureRouteFromWant(this.launchWant);
+    // 冷启动时若由系统分享面板拉起，立即转存受临时授权保护的分享文件
+    this.captureSharedFilesFromWant(this.launchWant);
   }
 
   private async initAppStorageFromPrefs(): Promise<void> {
@@ -153,6 +162,8 @@ export default class EntryAbility extends FlutterAbility {
     this.captureRouteFromWant(want);
     // 热启动时 Flutter 引擎已就绪，直接推送给 Dart
     this.flushPendingRoute();
+    // 热启动时若由系统分享面板传入文件，转存至沙箱并通知 Dart 弹出作业选择框
+    this.captureSharedFilesFromWant(want);
     // 同时直接把小组件刷新到最新状态
     this.pushAllWidgets();
   }
@@ -282,6 +293,212 @@ export default class EntryAbility extends FlutterAbility {
     result.success(route);
   }
 
+  private consumePendingSharedFiles(result: MethodResult): void {
+    const items = this.pendingSharedFiles;
+    this.pendingSharedFiles = [];
+    hilog.info(DOMAIN, TAG, `consumePendingSharedFiles: count=${items.length}`);
+    result.success(items);
+  }
+
+  private sanitizeStagedFileName(rawName: string, fallbackIndex: number): string {
+    let cleaned = rawName.trim().replace(/[\\/:*?"<>|\r\n]/g, '_').trim();
+    if (cleaned.length === 0) {
+      cleaned = `shared_attachment_${fallbackIndex + 1}`;
+    }
+    return cleaned;
+  }
+
+  private resolveStagedFileName(rawUri: string, preferredTitle: string, fallbackIndex: number): string {
+    let uriLeaf = rawUri;
+    const qIdx = uriLeaf.indexOf('?');
+    if (qIdx >= 0) {
+      uriLeaf = uriLeaf.substring(0, qIdx);
+    }
+    const slashIdx = uriLeaf.lastIndexOf('/');
+    if (slashIdx >= 0) {
+      uriLeaf = uriLeaf.substring(slashIdx + 1);
+    }
+    try {
+      uriLeaf = decodeURIComponent(uriLeaf);
+    } catch (_) {
+      // ignore invalid percent encoding
+    }
+    uriLeaf = uriLeaf.trim();
+    const dotIdx = uriLeaf.lastIndexOf('.');
+    const uriExt = dotIdx > 0 ? uriLeaf.substring(dotIdx) : '';
+
+    const cleanTitle = preferredTitle.trim();
+    if (uriLeaf.length > 0 && dotIdx > 0 && !/^\d+$/.test(uriLeaf.substring(0, dotIdx))) {
+      return this.sanitizeStagedFileName(uriLeaf, fallbackIndex);
+    }
+    if (cleanTitle.length > 0) {
+      const titleDot = cleanTitle.lastIndexOf('.');
+      const combined = (titleDot <= 0 && uriExt.length > 0)
+        ? `${cleanTitle}${uriExt}`
+        : cleanTitle;
+      return this.sanitizeStagedFileName(combined, fallbackIndex);
+    }
+    if (uriLeaf.length > 0) {
+      return this.sanitizeStagedFileName(uriLeaf, fallbackIndex);
+    }
+    return `homework_file_${fallbackIndex + 1}`;
+  }
+
+  /// 将外部选择器或系统分享传入的临时授权 URI 分块流式转存至应用缓存目录，
+  /// 返回 { name, size, path }，避免 30MB~300MB 大附件通过 MethodChannel 传字节数组引发内存暴涨或截断。
+  private async stageUriToHomeworkCache(
+    rawUri: string,
+    preferredTitle: string,
+    subFolder: string,
+    maxBytes: number
+  ): Promise<Record<string, Object> | null> {
+    const srcFile = await fileIo.open(rawUri, fileIo.OpenMode.READ_ONLY);
+    try {
+      const stat = await fileIo.stat(srcFile.fd);
+      if (stat.size <= 0 || stat.size > maxBytes) {
+        hilog.warn(DOMAIN, TAG, `stageUriToHomeworkCache: invalid size ${stat.size} for ${rawUri}`);
+        return null;
+      }
+      this.sharedFileSeq = (this.sharedFileSeq + 1) % 1000000;
+      const fileName = this.resolveStagedFileName(rawUri, preferredTitle, this.sharedFileSeq);
+      const baseDir = `${this.context.cacheDir}/${subFolder}`;
+      try {
+        await fileIo.mkdir(baseDir);
+      } catch (_) {
+        // already exists
+      }
+      const slotDir = `${baseDir}/${Date.now()}_${this.sharedFileSeq}`;
+      try {
+        await fileIo.mkdir(slotDir);
+      } catch (_) {
+        // already exists
+      }
+      const stagedPath = `${slotDir}/${fileName}`;
+      const dstFile = await fileIo.open(
+        stagedPath,
+        fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC
+      );
+      try {
+        const chunkSize = 64 * 1024;
+        const buf = new ArrayBuffer(chunkSize);
+        while (true) {
+          const readLen = await fileIo.read(srcFile.fd, buf);
+          if (readLen <= 0) {
+            break;
+          }
+          await fileIo.write(dstFile.fd, buf, { length: readLen });
+        }
+      } finally {
+        await fileIo.close(dstFile);
+      }
+      const item: Record<string, Object> = {
+        'name': fileName,
+        'size': stat.size,
+        'path': stagedPath
+      };
+      return item;
+    } finally {
+      await fileIo.close(srcFile);
+    }
+  }
+
+  private async captureSharedFilesFromWant(want: Want): Promise<void> {
+    if (!want) {
+      return;
+    }
+    const params = want.parameters;
+    if (params && typeof params['target'] === 'string' && (params['target'] as string).length > 0) {
+      return;
+    }
+    const action = want.action || '';
+    const hasShareAction = action === 'ohos.want.action.sendData' || action === 'ohos.want.action.viewData';
+    const rawWantUri = (want.uri || '').trim();
+    if (!hasShareAction && (rawWantUri.length === 0 || rawWantUri.indexOf('celechron://') === 0)) {
+      return;
+    }
+
+    const candidates: Array<SharedUriCandidate> = [];
+    const seenUris: Array<string> = [];
+    const pushCandidate = (u: string, title: string): void => {
+      const trimmed = (u || '').trim();
+      if (trimmed.length === 0 || trimmed.indexOf('celechron://') === 0) {
+        return;
+      }
+      if (seenUris.indexOf(trimmed) < 0) {
+        seenUris.push(trimmed);
+        candidates.push({ uri: trimmed, title: title || '' });
+      }
+    };
+
+    try {
+      const sharedData: systemShare.SharedData = await systemShare.getSharedData(want);
+      const records: Array<systemShare.SharedRecord> = sharedData.getRecords();
+      for (let i = 0; i < records.length; i++) {
+        const rec = records[i];
+        if (rec && rec.uri && rec.uri.length > 0) {
+          pushCandidate(rec.uri, rec.title || '');
+        }
+      }
+    } catch (shareErr) {
+      hilog.info(DOMAIN, TAG, `getSharedData fallback to want.uri/parameters: ${JSON.stringify(shareErr)}`);
+    }
+
+    if (candidates.length === 0) {
+      if (rawWantUri.length > 0) {
+        pushCandidate(rawWantUri, '');
+      }
+      if (params) {
+        const streamParam = params['ability.params.stream'];
+        if (typeof streamParam === 'string') {
+          pushCandidate(streamParam, '');
+        } else if (Array.isArray(streamParam)) {
+          const arr = streamParam as Array<Object>;
+          for (let i = 0; i < arr.length; i++) {
+            const val = arr[i];
+            if (typeof val === 'string') {
+              pushCandidate(val, '');
+            }
+          }
+        }
+      }
+    }
+
+    if (candidates.length === 0) {
+      return;
+    }
+
+    const maxBytes = 300 * 1024 * 1024;
+    let stagedCount = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      try {
+        const staged = await this.stageUriToHomeworkCache(
+          c.uri,
+          c.title,
+          'shared_homework',
+          maxBytes
+        );
+        if (staged !== null) {
+          this.pendingSharedFiles.push(staged);
+          stagedCount++;
+        }
+      } catch (stageErr) {
+        hilog.error(DOMAIN, TAG, `captureSharedFilesFromWant failed for ${c.uri}: ${JSON.stringify(stageErr)}`);
+      }
+    }
+
+    if (stagedCount > 0 && this.methodChannel !== null) {
+      try {
+        this.methodChannel.invokeMethod('onSharedFilesAvailable', {
+          count: this.pendingSharedFiles.length
+        });
+        hilog.info(DOMAIN, TAG, `notified Dart onSharedFilesAvailable, totalPending=${this.pendingSharedFiles.length}`);
+      } catch (notifyErr) {
+        hilog.warn(DOMAIN, TAG, `notify onSharedFilesAvailable failed: ${JSON.stringify(notifyErr)}`);
+      }
+    }
+  }
+
   /// 打开系统文档选择器读取一个文本文件（JSON 备份 / iCal 日程导入）。
   /// 选择器自带临时读取授权，无需存储权限；用户取消时返回空内容，
   /// Dart 侧以 content 为空判定取消。
@@ -333,7 +550,7 @@ export default class EntryAbility extends FlutterAbility {
   }
 
   /// 打开系统文档选择器选择任意文件（作业提交附件用）。
-  /// 返回文件名、大小与文件二进制字节数组，支持各类作业附件。
+  /// 流式转存至沙箱缓存目录并返回 { name, size, path }，支持大体积作业附件。
   private async pickAnyFile(result: MethodResult): Promise<void> {
     try {
       const documentSelectOptions = new picker.DocumentSelectOptions();
@@ -344,38 +561,14 @@ export default class EntryAbility extends FlutterAbility {
         result.success(null);
         return;
       }
-      const uri = uris[0];
-      const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
-      try {
-        const stat = await fileIo.stat(file.fd);
-        const maxBytes = 100 * 1024 * 1024;
-        if (stat.size <= 0 || stat.size > maxBytes) {
-          hilog.warn(DOMAIN, TAG, `pickAnyFile: invalid file size ${stat.size}`);
-          result.error('PICK_FILE_ERROR', '文件为空或超过 100MB，无法选择', null);
-          return;
-        }
-        const buffer = new ArrayBuffer(stat.size);
-        await fileIo.read(file.fd, buffer);
-        let name = uri;
-        const slashIndex = uri.lastIndexOf('/');
-        if (slashIndex >= 0) {
-          name = uri.substring(slashIndex + 1);
-        }
-        try {
-          name = decodeURIComponent(name);
-        } catch (e) {
-          // ignore
-        }
-        hilog.info(DOMAIN, TAG, `pickAnyFile: picked ${name}, ${stat.size} bytes`);
-        const pickedMap: Record<string, Object> = {
-          'name': name,
-          'size': stat.size,
-          'bytes': new Uint8Array(buffer),
-        };
-        result.success(pickedMap);
-      } finally {
-        await fileIo.close(file);
+      const maxBytes = 300 * 1024 * 1024;
+      const staged = await this.stageUriToHomeworkCache(uris[0], '', 'picked_homework', maxBytes);
+      if (staged === null) {
+        result.error('PICK_FILE_ERROR', '文件为空或超过 300MB，无法选择', null);
+        return;
       }
+      hilog.info(DOMAIN, TAG, `pickAnyFile: staged ${staged['name']}, ${staged['size']} bytes`);
+      result.success(staged);
     } catch (err) {
       hilog.error(DOMAIN, TAG, `pickAnyFile failed: ${JSON.stringify(err)}`);
       result.error('PICK_FILE_ERROR', JSON.stringify(err), null);
@@ -383,7 +576,7 @@ export default class EntryAbility extends FlutterAbility {
   }
 
   /// 打开系统文档选择器选择任意文件（作业提交附件用，支持一次多选）。
-  /// 返回包含文件名、大小与文件二进制字节数组的列表。
+  /// 流式转存至沙箱缓存目录并返回 [{ name, size, path }, ...]，避免大文件跨通道传输字节卡顿。
   private async pickAnyFiles(call: MethodCall, result: MethodResult): Promise<void> {
     try {
       const maxArg = call.argument('maxCount') as number;
@@ -397,39 +590,16 @@ export default class EntryAbility extends FlutterAbility {
         return;
       }
       const filesList: Array<Record<string, Object>> = [];
-      const maxBytes = 100 * 1024 * 1024;
+      const maxBytes = 300 * 1024 * 1024;
       for (const uri of uris) {
         try {
-          const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
-          try {
-            const stat = await fileIo.stat(file.fd);
-            if (stat.size <= 0 || stat.size > maxBytes) {
-              hilog.warn(DOMAIN, TAG, `pickAnyFiles: invalid file size ${stat.size} for ${uri}`);
-              continue;
-            }
-            const buffer = new ArrayBuffer(stat.size);
-            await fileIo.read(file.fd, buffer);
-            let name = uri;
-            const slashIndex = uri.lastIndexOf('/');
-            if (slashIndex >= 0) {
-              name = uri.substring(slashIndex + 1);
-            }
-            try {
-              name = decodeURIComponent(name);
-            } catch (e) {
-              // ignore
-            }
-            hilog.info(DOMAIN, TAG, `pickAnyFiles: picked ${name}, ${stat.size} bytes`);
-            filesList.push({
-              'name': name,
-              'size': stat.size,
-              'bytes': new Uint8Array(buffer),
-            });
-          } finally {
-            await fileIo.close(file);
+          const staged = await this.stageUriToHomeworkCache(uri, '', 'picked_homework', maxBytes);
+          if (staged !== null) {
+            hilog.info(DOMAIN, TAG, `pickAnyFiles: staged ${staged['name']}, ${staged['size']} bytes`);
+            filesList.push(staged);
           }
         } catch (fileErr) {
-          hilog.error(DOMAIN, TAG, `pickAnyFiles: error reading file ${uri}: ${JSON.stringify(fileErr)}`);
+          hilog.error(DOMAIN, TAG, `pickAnyFiles: error staging file ${uri}: ${JSON.stringify(fileErr)}`);
         }
       }
       result.success(filesList);
@@ -1124,6 +1294,9 @@ export default class EntryAbility extends FlutterAbility {
         break;
       case 'consumePendingRoute':
         this.consumePendingRoute(result);
+        break;
+      case 'consumePendingSharedFiles':
+        this.consumePendingSharedFiles(result);
         break;
       case 'pickTextFile':
         this.pickTextFile(result);

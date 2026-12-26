@@ -41,6 +41,16 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="celechron" android:host="ecardpaypage" />
             </intent-filter>
+            <intent-filter android:label="提交作业至 Helechron">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter android:label="提交作业至 Helechron">
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
         </activity>
 
         <!-- 智云课堂原生播放器（支持横屏全屏、重力感应旋屏与画中画小窗） -->

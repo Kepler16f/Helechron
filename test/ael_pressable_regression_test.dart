@@ -1,4 +1,5 @@
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart' show Theme;
 import 'package:flutter_miuix/miuix.dart'
     show MiuixPressFeedbackType, MiuixTheme;
@@ -9,6 +10,9 @@ import 'package:celechron/design/icons/ael_icons.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
 import 'package:celechron/design/theme/ael_theme_config.dart';
 import 'package:celechron/design/tokens/ael_tokens.dart';
+import 'package:celechron/http/zjuServices/courses.dart';
+import 'package:celechron/model/course.dart';
+import 'package:celechron/page/scholar/course_detail/courseware_batch_page.dart';
 
 ResolvedAelThemeBundle _resolveBundle(Brightness brightness) {
   return AelThemeEngine.resolve(
@@ -355,4 +359,207 @@ void main() {
     expect(disabledPressableTaps, 0);
     expect(pressableLongPresses, 1);
   });
+
+  testWidgets(
+    'AelPressable never unmounts child State or RenderObject across mouse hover, press, and parent rebuilds',
+    (tester) async {
+      int initCount = 0;
+      int disposeCount = 0;
+      late StateSetter outerSetState;
+      int rebuildCounter = 0;
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          StatefulBuilder(
+            builder: (context, setState) {
+              outerSetState = setState;
+              return CupertinoPageScaffold(
+                child: Center(
+                  child: AelPressable(
+                    // Pass a fresh inline closure on every rebuild (same as list rows).
+                    onPressed: () => rebuildCounter++,
+                    feedbackType: MiuixPressFeedbackType.sink,
+                    shape: AelShapes.squircle(AelRadius.tile),
+                    child: _LifecycleProbe(
+                      label: 'probe-$rebuildCounter',
+                      onInit: () => initCount++,
+                      onDispose: () => disposeCount++,
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+      final initialRenderObject = tester.renderObject(
+        find.byType(_LifecycleProbe),
+      );
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+
+      // Move mouse onto AelPressable -> triggers hover overlay alpha animation (0 -> 0.04).
+      await mouse.moveTo(tester.getCenter(find.byType(_LifecycleProbe)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+      await tester.pumpAndSettle();
+
+      // Trigger parent rebuild with a brand new inline closure while hovered.
+      outerSetState(() => rebuildCounter++);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 32));
+
+      // Press down and release while hovered -> triggers scale sink animation.
+      await mouse.down(tester.getCenter(find.byType(_LifecycleProbe)));
+      await tester.pump(const Duration(milliseconds: 40));
+      await mouse.up();
+      await tester.pumpAndSettle();
+
+      // Move mouse away -> hover exit alpha animation (0.04 -> 0).
+      await mouse.moveTo(const Offset(2, 2));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(
+        initCount,
+        1,
+        reason: 'Child State must never be recreated during hover or press',
+      );
+      expect(
+        disposeCount,
+        0,
+        reason: 'Child State must never be disposed during hover or press',
+      );
+      expect(
+        tester.renderObject(find.byType(_LifecycleProbe)),
+        same(initialRenderObject),
+        reason: 'Child RenderObject identity must remain stable across hover/press',
+      );
+    },
+  );
+
+  testWidgets(
+    'CoursewareBatchPage keeps keyed rows stable during desktop mouse hover, selection, and sorting with opaque selected fill',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final course = Course.fromJson({'name': '微积分（甲）Ⅰ', 'id': 'MATH101'});
+      const items = [
+        CoursewareItem(
+          name: '第01讲_极限与连续.pdf',
+          sectionTitle: '第一章',
+          sizeBytes: 1024 * 640,
+          uploadId: 201,
+          source: '学在浙大',
+        ),
+        CoursewareItem(
+          name: '第02讲_导数与微分.pdf',
+          sectionTitle: '第二章',
+          sizeBytes: 1024 * 820,
+          uploadId: 202,
+          source: '智云课堂',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          CoursewareBatchPage(
+            course: course,
+            itemsLoader: () async => items,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final row1TextFinder = find.text('第01讲_极限与连续.pdf');
+      final row2TextFinder = find.text('第02讲_导数与微分.pdf');
+      expect(row1TextFinder, findsOneWidget);
+      expect(row2TextFinder, findsOneWidget);
+
+      final initialRow1Render = tester.renderObject(row1TextFinder);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: const Offset(5, 5));
+      await tester.pump();
+
+      // Glide mouse across row 1 -> row 2 -> click row 1.
+      await mouse.moveTo(tester.getCenter(row1TextFinder));
+      await tester.pump(const Duration(milliseconds: 24));
+      await mouse.moveTo(tester.getCenter(row2TextFinder));
+      await tester.pump(const Duration(milliseconds: 24));
+      await mouse.moveTo(tester.getCenter(row1TextFinder));
+      await tester.pumpAndSettle();
+
+      expect(tester.renderObject(row1TextFinder), same(initialRow1Render));
+
+      // Select row 1 and verify opaque pre-blended card background (no translucent card overdraw).
+      await tester.tap(row1TextFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1/2'), findsOneWidget);
+
+      final row1CardBox = tester.widget<DecoratedBox>(
+        find
+            .ancestor(of: row1TextFinder, matching: find.byType(DecoratedBox))
+            .first,
+      );
+      final selectedColor = (row1CardBox.decoration as ShapeDecoration).color!;
+      expect(selectedColor.a, closeTo(1.0, 0.0001));
+
+      // Toggle sort order -> keyed rows preserve RenderObject identity cleanly.
+      await tester.tap(find.text('正序'));
+      await tester.pumpAndSettle();
+      expect(tester.renderObject(row1TextFinder), same(initialRow1Render));
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _LifecycleProbe extends StatefulWidget {
+  const _LifecycleProbe({
+    required this.label,
+    required this.onInit,
+    required this.onDispose,
+  });
+
+  final String label;
+  final VoidCallback onInit;
+  final VoidCallback onDispose;
+
+  @override
+  State<_LifecycleProbe> createState() => _LifecycleProbeState();
+}
+
+class _LifecycleProbeState extends State<_LifecycleProbe> {
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit();
+  }
+
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Text(widget.label),
+    );
+  }
 }

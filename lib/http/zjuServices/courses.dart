@@ -48,6 +48,15 @@ class Courses {
   static Cookie? get cachedSession =>
       _cachedStaticSession ?? _readPersistedSessionCookie();
 
+  @visibleForTesting
+  static void setCachedSessionForTesting(Cookie? cookie) {
+    _cachedStaticSession = cookie;
+  }
+
+  /// 最近一次附件上传或作业提交失败的可读诊断原因
+  static String? lastUploadError;
+  static String? lastSubmitError;
+
   static void _persistSessionCookie(Cookie cookie) {
     _cachedStaticSession = cookie;
     try {
@@ -88,36 +97,62 @@ class Courses {
     Cookie? sessionCookie,
   }) async {
     if (courseId.isEmpty) return null;
-    final session = sessionCookie ?? cachedSession;
+    var session = sessionCookie ?? cachedSession;
+    session ??= await ensureSession(httpClient);
     if (session == null) return null;
 
     final uri = Uri.parse(
         'https://courses.zju.edu.cn/api/course/$courseId/activity-reads-for-user');
-    try {
-      final request = await httpClient.getUrl(uri).timeout(
-            const Duration(seconds: 6),
-            onTimeout: () => throw requestTimeout(),
-          );
-      request.followRedirects = false;
-      request.cookies.add(session);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final request = await httpClient.getUrl(uri).timeout(
+              const Duration(seconds: 8),
+              onTimeout: () => throw requestTimeout(),
+            );
+        request.followRedirects = false;
+        request.cookies.add(session!);
+        request.headers.set(HttpHeaders.acceptHeader, 'application/json');
 
-      final response = await request.close().timeout(
-            const Duration(seconds: 6),
-            onTimeout: () => throw requestTimeout(),
+        final response = await request.close().timeout(
+              const Duration(seconds: 8),
+              onTimeout: () => throw requestTimeout(),
+            );
+        if (response.statusCode == HttpStatus.ok) {
+          final body = await readResponseBody(
+            response,
+            context: '学在浙大作业提交状态接口',
           );
-      if (response.statusCode != HttpStatus.ok) {
+          if (looksLikeHtml(body)) {
+            if (attempt == 0) {
+              final refreshed =
+                  await ensureSession(httpClient, forceRefresh: true);
+              if (refreshed != null) {
+                session = refreshed;
+                continue;
+              }
+            }
+            return null;
+          }
+          return decodeJsonMap(body, context: '学在浙大作业提交状态');
+        }
+        await response.drain<void>();
+        if (attempt == 0 &&
+            (response.statusCode == HttpStatus.unauthorized ||
+                isHttpRedirectStatus(response.statusCode))) {
+          final refreshed =
+              await ensureSession(httpClient, forceRefresh: true);
+          if (refreshed != null) {
+            session = refreshed;
+            continue;
+          }
+        }
+        return null;
+      } catch (e) {
+        debugPrint('fetchActivityReadsForCourse error: $e');
         return null;
       }
-      final body = await readResponseBody(
-        response,
-        context: '学在浙大作业提交状态接口',
-      );
-      final json = decodeJsonMap(body, context: '学在浙大作业提交状态');
-      return json;
-    } catch (e) {
-      debugPrint('fetchActivityReadsForCourse error: $e');
-      return null;
     }
+    return null;
   }
 
   static String? sanitizeDownloadFileName(String raw) {
@@ -288,11 +323,13 @@ class Courses {
         Uri.parse('https://courses.zju.edu.cn/api/activities/$activityId'));
 
     Map<String, dynamic>? bestResult;
+    var sessionRefreshed = false;
 
-    for (final uri in candidateUris) {
+    for (var i = 0; i < candidateUris.length; i++) {
+      final uri = candidateUris[i];
       try {
         final request = await httpClient.getUrl(uri).timeout(
-              const Duration(seconds: 8),
+              const Duration(seconds: 10),
               onTimeout: () => throw requestTimeout(),
             );
         request.followRedirects = false;
@@ -302,7 +339,7 @@ class Courses {
         request.headers.set(HttpHeaders.acceptHeader, 'application/json');
 
         final response = await request.close().timeout(
-              const Duration(seconds: 8),
+              const Duration(seconds: 10),
               onTimeout: () => throw requestTimeout(),
             );
 
@@ -311,6 +348,19 @@ class Courses {
             response,
             context: '学在浙大作业详情接口(${uri.path})',
           );
+          if (looksLikeHtml(body)) {
+            if (!sessionRefreshed) {
+              sessionRefreshed = true;
+              final refreshed =
+                  await ensureSession(httpClient, forceRefresh: true);
+              if (refreshed != null) {
+                session = refreshed;
+                i--;
+                continue;
+              }
+            }
+            continue;
+          }
           final json = decodeJsonMap(body, context: '学在浙大作业详情');
           if (json.isNotEmpty) {
             if (bestResult == null) {
@@ -339,12 +389,20 @@ class Courses {
               break;
             }
           }
-        } else if (response.statusCode == HttpStatus.unauthorized ||
-            response.statusCode == HttpStatus.found) {
-          // 会话过期重登尝试
-          final refreshed = await ensureSession(httpClient);
-          if (refreshed != null && refreshed.value != session?.value) {
-            session = refreshed;
+        } else {
+          await response.drain<void>();
+          if (!sessionRefreshed &&
+              (response.statusCode == HttpStatus.unauthorized ||
+                  isHttpRedirectStatus(response.statusCode))) {
+            // 缓存会话过期，强制通过统一身份认证重建学在浙大 session 并重试当前路由
+            sessionRefreshed = true;
+            final refreshed =
+                await ensureSession(httpClient, forceRefresh: true);
+            if (refreshed != null) {
+              session = refreshed;
+              i--;
+              continue;
+            }
           }
         }
       } catch (e) {
@@ -362,36 +420,62 @@ class Courses {
     Cookie? sessionCookie,
   }) async {
     if (activityId.isEmpty) return null;
-    final session = sessionCookie ?? cachedSession;
+    var session = sessionCookie ?? cachedSession;
+    session ??= await ensureSession(httpClient);
     if (session == null) return null;
 
     final uri = Uri.parse(
         'https://courses.zju.edu.cn/api/activities/$activityId/submissions');
-    try {
-      final request = await httpClient.getUrl(uri).timeout(
-            const Duration(seconds: 8),
-            onTimeout: () => throw requestTimeout(),
-          );
-      request.followRedirects = false;
-      request.cookies.add(session);
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final request = await httpClient.getUrl(uri).timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => throw requestTimeout(),
+            );
+        request.followRedirects = false;
+        request.cookies.add(session!);
+        request.headers.set(HttpHeaders.acceptHeader, 'application/json');
 
-      final response = await request.close().timeout(
-            const Duration(seconds: 8),
-            onTimeout: () => throw requestTimeout(),
+        final response = await request.close().timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => throw requestTimeout(),
+            );
+        if (response.statusCode == HttpStatus.ok) {
+          final body = await readResponseBody(
+            response,
+            context: '学在浙大作业提交记录接口',
           );
-      if (response.statusCode != HttpStatus.ok) {
+          if (looksLikeHtml(body)) {
+            if (attempt == 0) {
+              final refreshed =
+                  await ensureSession(httpClient, forceRefresh: true);
+              if (refreshed != null) {
+                session = refreshed;
+                continue;
+              }
+            }
+            return null;
+          }
+          return decodeJsonMap(body, context: '学在浙大作业提交记录');
+        }
+        await response.drain<void>();
+        if (attempt == 0 &&
+            (response.statusCode == HttpStatus.unauthorized ||
+                isHttpRedirectStatus(response.statusCode))) {
+          final refreshed =
+              await ensureSession(httpClient, forceRefresh: true);
+          if (refreshed != null) {
+            session = refreshed;
+            continue;
+          }
+        }
+        return null;
+      } catch (e) {
+        debugPrint('fetchActivitySubmissions error: $e');
         return null;
       }
-      final body = await readResponseBody(
-        response,
-        context: '学在浙大作业提交记录接口',
-      );
-      return decodeJsonMap(body, context: '学在浙大作业提交记录');
-    } catch (e) {
-      debugPrint('fetchActivitySubmissions error: $e');
-      return null;
     }
+    return null;
   }
 
   static String _lookupMimeType(String fileName) {
@@ -444,9 +528,19 @@ class Courses {
     String parentType = 'submission_upload',
     int parentId = 0,
     bool includeParentFields = true,
+    Map<String, dynamic>? extraFormFields,
   }) {
     final safeName = fileName.replaceAll('"', '_');
     final prefixBuffer = StringBuffer();
+    if (extraFormFields != null && extraFormFields.isNotEmpty) {
+      extraFormFields.forEach((key, value) {
+        if (key.isNotEmpty && value != null) {
+          final safeKey = key.replaceAll('"', '_');
+          prefixBuffer.write(
+              '--$boundary\r\nContent-Disposition: form-data; name="$safeKey"\r\n\r\n$value\r\n');
+        }
+      });
+    }
     if (includeParentFields) {
       prefixBuffer.write(
           '--$boundary\r\nContent-Disposition: form-data; name="parent_type"\r\n\r\n$parentType\r\n');
@@ -462,16 +556,34 @@ class Courses {
     );
   }
 
-  /// 分块写入请求体并实时回调已发送字节数
-  static Future<void> _writeRequestBytesWithProgress(
+  static Stream<List<int>> _openMemoryChunkStream(
+    List<int> bytes, {
+    int chunkSize = 64 * 1024,
+  }) async* {
+    if (bytes.isEmpty) return;
+    final typed = bytes is Uint8List ? bytes : null;
+    var offset = 0;
+    while (offset < bytes.length) {
+      final end =
+          offset + chunkSize < bytes.length ? offset + chunkSize : bytes.length;
+      yield typed != null
+          ? Uint8List.sublistView(typed, offset, end)
+          : bytes.sublist(offset, end);
+      offset = end;
+    }
+  }
+
+  /// 分块流式写入请求体并实时回调已发送字节数（支持磁盘文件流直传，33MB~300MB 大附件零内存暴涨）
+  static Future<void> _writeRequestStreamWithProgress(
     HttpClientRequest req, {
-    required List<int> fileBytes,
+    required Stream<List<int>> Function() openStream,
+    required int fileLength,
     List<int>? prefixBytes,
     List<int>? suffixBytes,
     void Function(int sentBytes, int totalBytes)? onProgress,
   }) async {
     final totalPayloadLength = (prefixBytes?.length ?? 0) +
-        fileBytes.length +
+        fileLength +
         (suffixBytes?.length ?? 0);
     req.contentLength = totalPayloadLength;
     req.bufferOutput = false;
@@ -480,30 +592,55 @@ class Courses {
       req.add(prefixBytes);
     }
 
-    final total = fileBytes.length;
-    if (total == 0) {
+    if (fileLength <= 0) {
       onProgress?.call(0, 0);
     } else {
-      const chunkSize = 16 * 1024;
-      final typed = fileBytes is Uint8List ? fileBytes : null;
-      var offset = 0;
+      const flushThreshold = 256 * 1024;
+      const chunkSliceSize = 64 * 1024;
+      var sent = 0;
+      var unflushed = 0;
       var lastReported = -1;
       // 套接字写入阶段最多汇报至 92%，剩余 8% 待服务器真正响应确认后再补齐，避免提前跑满后等待或回退
-      final maxSocketReported = total > 1 ? (total * 0.92).round().clamp(1, total - 1) : 0;
-      while (offset < total) {
-        final end = offset + chunkSize < total ? offset + chunkSize : total;
-        final chunk = typed != null
-            ? Uint8List.sublistView(typed, offset, end)
-            : fileBytes.sublist(offset, end);
-        req.add(chunk);
-        await req.flush();
-        offset = end;
-        final reported = total > 1
-            ? ((offset / total) * maxSocketReported).round().clamp(0, maxSocketReported)
-            : 0;
-        if (reported > lastReported) {
-          lastReported = reported;
-          onProgress?.call(reported, total);
+      final maxSocketReported = fileLength > 1
+          ? (fileLength * 0.92).round().clamp(1, fileLength - 1)
+          : 0;
+
+      await for (final rawChunk in openStream()) {
+        if (rawChunk.isEmpty) continue;
+        final typed = rawChunk is Uint8List ? rawChunk : null;
+        var offset = 0;
+        while (offset < rawChunk.length) {
+          final end = offset + chunkSliceSize < rawChunk.length
+              ? offset + chunkSliceSize
+              : rawChunk.length;
+          final piece = typed != null
+              ? Uint8List.sublistView(typed, offset, end)
+              : (offset == 0 && end == rawChunk.length
+                  ? rawChunk
+                  : rawChunk.sublist(offset, end));
+          req.add(piece);
+          final len = end - offset;
+          sent += len;
+          unflushed += len;
+          offset = end;
+
+          if (unflushed >= flushThreshold) {
+            await req.flush().timeout(
+                  const Duration(seconds: 45),
+                  onTimeout: () => throw requestTimeout(),
+                );
+            unflushed = 0;
+          }
+
+          final reported = fileLength > 1
+              ? ((sent / fileLength) * maxSocketReported)
+                  .round()
+                  .clamp(0, maxSocketReported)
+              : 0;
+          if (reported > lastReported) {
+            lastReported = reported;
+            onProgress?.call(reported, fileLength);
+          }
         }
       }
     }
@@ -511,7 +648,10 @@ class Courses {
     if (suffixBytes != null && suffixBytes.isNotEmpty) {
       req.add(suffixBytes);
     }
-    await req.flush();
+    await req.flush().timeout(
+          const Duration(seconds: 45),
+          onTimeout: () => throw requestTimeout(),
+        );
   }
 
   static Future<void> _notifyUploadFinish(
@@ -527,6 +667,7 @@ class Courses {
       try {
         final req =
             await httpClient.postUrl(uri).timeout(const Duration(seconds: 6));
+        req.followRedirects = false;
         req.cookies.add(session);
         req.headers.set(HttpHeaders.contentTypeHeader, 'application/json');
         req.contentLength = 2;
@@ -541,121 +682,278 @@ class Courses {
     }
   }
 
-  static Future<bool> _streamBytesToUploadUrl({
+  static bool _uploadResponseIndicatesSuccess(
+    int statusCode,
+    String responseBody,
+  ) {
+    if (statusCode != HttpStatus.ok &&
+        statusCode != HttpStatus.created &&
+        statusCode != HttpStatus.noContent) {
+      return false;
+    }
+    final trimmed = responseBody.trim();
+    if (trimmed.isEmpty) return true;
+    if (looksLikeHtml(trimmed)) return false;
+    if (trimmed.startsWith('{')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          final st = decoded['status']?.toString().toUpperCase();
+          if (st == 'ERROR' || st == 'FAIL' || st == 'FAILED') {
+            return false;
+          }
+          if (decoded['error'] != null &&
+              decoded['error'].toString().trim().isNotEmpty) {
+            return false;
+          }
+        }
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  static bool _uploadResponseConfirmedFileKey(String responseBody) {
+    final trimmed = responseBody.trim();
+    if (!trimmed.startsWith('{')) return false;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        final fk = decoded['file_key']?.toString();
+        if (fk != null && fk.isNotEmpty) return true;
+        if (decoded['status']?.toString() == 'ready') return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  static Future<bool> _streamToUploadUrl({
     required HttpClient httpClient,
     required Cookie session,
     required String uploadUrlStr,
     required String fileName,
-    required List<int> fileBytes,
+    required Stream<List<int>> Function() openStream,
+    required int fileLength,
     required int uploadId,
+    Map<String, dynamic>? extraFormFields,
     void Function(int sentBytes, int totalBytes)? onProgress,
   }) async {
-    try {
-      final uploadUri = uploadUrlStr.startsWith('http')
-          ? Uri.parse(uploadUrlStr)
-          : Uri.parse('https://courses.zju.edu.cn$uploadUrlStr');
+    final uploadUri = uploadUrlStr.startsWith('http')
+        ? Uri.parse(uploadUrlStr)
+        : Uri.parse('https://courses.zju.edu.cn$uploadUrlStr');
 
-      final isExternalOss =
-          uploadUri.host.toLowerCase() != 'courses.zju.edu.cn' ||
-              uploadUri.host.contains('aliyuncs.com') ||
-              uploadUri.host.contains('amazonaws.com') ||
-              uploadUri.queryParameters.containsKey('OSSAccessKeyId') ||
-              uploadUri.queryParameters.containsKey('Signature') ||
-              uploadUri.queryParameters.containsKey('X-Amz-Signature');
+    final hostLower = uploadUri.host.toLowerCase();
+    final isZjuDomain =
+        hostLower == 'zju.edu.cn' || hostLower.endsWith('.zju.edu.cn');
+    final isCloudPresignedOss = !isZjuDomain &&
+        (hostLower.contains('aliyuncs.com') ||
+            hostLower.contains('amazonaws.com') ||
+            hostLower.contains('myhuaweicloud.com') ||
+            uploadUri.queryParameters.containsKey('OSSAccessKeyId') ||
+            uploadUri.queryParameters.containsKey('Signature') ||
+            uploadUri.queryParameters.containsKey('X-Amz-Signature'));
 
-      Future<bool> sendRawPut({required bool attachSessionCookie}) async {
-        final putReq = await httpClient.putUrl(uploadUri).timeout(
-              const Duration(seconds: 40),
-              onTimeout: () => throw requestTimeout(),
-            );
-        if (attachSessionCookie) {
-          putReq.cookies.add(session);
-        }
-        putReq.headers
-            .set(HttpHeaders.contentTypeHeader, _lookupMimeType(fileName));
-        await _writeRequestBytesWithProgress(
-          putReq,
-          fileBytes: fileBytes,
-          onProgress: onProgress,
-        );
-        final putResp = await putReq.close().timeout(
-              const Duration(seconds: 120),
-              onTimeout: () => throw requestTimeout(),
-            );
-        await putResp.drain<void>();
-        if (putResp.statusCode == HttpStatus.ok ||
-            putResp.statusCode == HttpStatus.created ||
-            putResp.statusCode == HttpStatus.noContent) {
-          await _notifyUploadFinish(httpClient, session, uploadId);
-          onProgress?.call(fileBytes.length, fileBytes.length);
-          return true;
-        }
-        return false;
-      }
-
-      if (isExternalOss) {
-        if (await sendRawPut(attachSessionCookie: false)) return true;
-      } else {
-        if (await sendRawPut(attachSessionCookie: true)) return true;
-
+    Future<bool> sendMultipart({
+      required String method,
+      required bool attachSessionCookie,
+      Map<String, dynamic>? formFields,
+    }) async {
+      try {
         final boundary =
             '----TronStreamBoundary${DateTime.now().millisecondsSinceEpoch}';
         final env = _buildMultipartEnvelope(
           boundary: boundary,
           fileName: fileName,
           includeParentFields: false,
+          extraFormFields: formFields,
         );
-        final postReq = await httpClient.postUrl(uploadUri).timeout(
-              const Duration(seconds: 40),
+        final req = await httpClient.openUrl(method, uploadUri).timeout(
+              const Duration(seconds: 30),
               onTimeout: () => throw requestTimeout(),
             );
-        postReq.cookies.add(session);
-        postReq.headers.set(HttpHeaders.contentTypeHeader,
-            'multipart/form-data; boundary=$boundary');
-        await _writeRequestBytesWithProgress(
-          postReq,
-          fileBytes: fileBytes,
+        req.followRedirects = false;
+        if (attachSessionCookie) {
+          req.cookies.add(session);
+        }
+        if (isZjuDomain) {
+          req.headers.set('Origin', 'https://courses.zju.edu.cn');
+          req.headers.set(
+            HttpHeaders.refererHeader,
+            'https://courses.zju.edu.cn/',
+          );
+        }
+        req.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'multipart/form-data; boundary=$boundary',
+        );
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json, */*');
+        await _writeRequestStreamWithProgress(
+          req,
+          openStream: openStream,
+          fileLength: fileLength,
           prefixBytes: env.prefix,
           suffixBytes: env.suffix,
           onProgress: onProgress,
         );
-        final postResp = await postReq.close().timeout(
-              const Duration(seconds: 120),
+        final resp = await req.close().timeout(
+              const Duration(seconds: 180),
               onTimeout: () => throw requestTimeout(),
             );
-        await postResp.drain<void>();
-        if (postResp.statusCode == HttpStatus.ok ||
-            postResp.statusCode == HttpStatus.created ||
-            postResp.statusCode == HttpStatus.noContent) {
-          await _notifyUploadFinish(httpClient, session, uploadId);
-          onProgress?.call(fileBytes.length, fileBytes.length);
+        final body = await readResponseBody(
+          resp,
+          context: '学在浙大文件流直传($method)',
+        );
+        if (_uploadResponseIndicatesSuccess(resp.statusCode, body)) {
+          if (!_uploadResponseConfirmedFileKey(body) &&
+              uploadUri.port != 8443) {
+            await _notifyUploadFinish(httpClient, session, uploadId);
+          }
+          onProgress?.call(fileLength, fileLength);
           return true;
         }
+        lastUploadError =
+            '直传接口($method ${uploadUri.host}:${uploadUri.port}) 返回 HTTP ${resp.statusCode}'
+            '${body.trim().isNotEmpty ? "：${responseSummary(body)}" : ""}';
+      } catch (e) {
+        lastUploadError = '直传接口($method) 网络异常：$e';
+        debugPrint('_streamToUploadUrl sendMultipart($method) error: $e');
       }
-    } catch (e) {
-      debugPrint('_streamBytesToUploadUrl error: $e');
+      return false;
+    }
+
+    Future<bool> sendRawPut({required bool attachSessionCookie}) async {
+      try {
+        final putReq = await httpClient.putUrl(uploadUri).timeout(
+              const Duration(seconds: 30),
+              onTimeout: () => throw requestTimeout(),
+            );
+        putReq.followRedirects = false;
+        if (attachSessionCookie) {
+          putReq.cookies.add(session);
+        }
+        putReq.headers
+            .set(HttpHeaders.contentTypeHeader, _lookupMimeType(fileName));
+        await _writeRequestStreamWithProgress(
+          putReq,
+          openStream: openStream,
+          fileLength: fileLength,
+          onProgress: onProgress,
+        );
+        final putResp = await putReq.close().timeout(
+              const Duration(seconds: 180),
+              onTimeout: () => throw requestTimeout(),
+            );
+        final body = await readResponseBody(
+          putResp,
+          context: '学在浙大对象存储PUT直传',
+        );
+        if (_uploadResponseIndicatesSuccess(putResp.statusCode, body)) {
+          if (!_uploadResponseConfirmedFileKey(body) &&
+              uploadUri.port != 8443) {
+            await _notifyUploadFinish(httpClient, session, uploadId);
+          }
+          onProgress?.call(fileLength, fileLength);
+          return true;
+        }
+        lastUploadError =
+            'PUT 直传返回 HTTP ${putResp.statusCode}'
+            '${body.trim().isNotEmpty ? "：${responseSummary(body)}" : ""}';
+      } catch (e) {
+        lastUploadError = 'PUT 直传网络异常：$e';
+        debugPrint('_streamToUploadUrl sendRawPut error: $e');
+      }
+      return false;
+    }
+
+    // 1. 若凭据携带对象存储预签名表单字段（如 upload_form_params / upload_params），优先表单 POST
+    if (extraFormFields != null && extraFormFields.isNotEmpty) {
+      if (await sendMultipart(
+        method: 'POST',
+        attachSessionCookie: isZjuDomain,
+        formFields: extraFormFields,
+      )) {
+        return true;
+      }
+    }
+
+    // 2. 外部云厂商预签名对象存储（OSS/S3/OBS）：优先无 Cookie 原始二进制 PUT
+    if (isCloudPresignedOss) {
+      if (await sendRawPut(attachSessionCookie: false)) return true;
+      if (await sendMultipart(method: 'PUT', attachSessionCookie: false)) {
+        return true;
+      }
+      if (await sendMultipart(method: 'POST', attachSessionCookie: false)) {
+        return true;
+      }
+      return false;
+    }
+
+    // 3. 学在浙大现网专用上传微服务（如 https://courses.zju.edu.cn:8443/upload/file/<id>?timestamp=...&token=...）：
+    //    实测要求 HTTP PUT + multipart/form-data (name="file")，成功后直接返回 {"file_key": "..."} 并将资源置为 ready！
+    if (await sendMultipart(
+      method: 'PUT',
+      attachSessionCookie: isZjuDomain,
+    )) {
+      return true;
+    }
+    if (await sendMultipart(
+      method: 'POST',
+      attachSessionCookie: isZjuDomain,
+    )) {
+      return true;
+    }
+    if (await sendRawPut(attachSessionCookie: isZjuDomain)) {
+      return true;
     }
     return false;
   }
 
-  /// 上传作业附件文件至学在浙大服务器（优先两阶段凭据流式直传，避免先传整文件失败再重传导致进度条来回跳动），返回 uploadId
+  /// 上传作业附件文件至学在浙大服务器（优先两阶段凭据流式直传，支持磁盘文件流直传大附件），返回 uploadId
   static Future<int?> uploadSubmissionFile(
     HttpClient httpClient, {
     required String fileName,
-    required List<int> fileBytes,
+    List<int>? fileBytes,
+    String? filePath,
+    int? fileSize,
     String? activityId,
     String? courseId,
     Cookie? sessionCookie,
     void Function(int sentBytes, int totalBytes)? onProgress,
   }) async {
+    lastUploadError = null;
+
+    Stream<List<int>> Function()? openStream;
+    int resolvedSize = fileSize ?? 0;
+
+    if (filePath != null && filePath.trim().isNotEmpty) {
+      final diskFile = File(filePath);
+      if (await diskFile.exists()) {
+        final diskLen = await diskFile.length();
+        if (diskLen > 0) {
+          resolvedSize = diskLen;
+          openStream = () => diskFile.openRead();
+        }
+      }
+    }
+    if (openStream == null && fileBytes != null) {
+      resolvedSize = fileBytes.length;
+      openStream = () => _openMemoryChunkStream(fileBytes);
+    }
+    if (openStream == null || resolvedSize <= 0) {
+      lastUploadError = '本地附件文件为空或无法读取';
+      return null;
+    }
+
     var currentSession = sessionCookie ?? cachedSession;
     if (currentSession == null) {
       currentSession = await ensureSession(httpClient);
-      if (currentSession == null) return null;
+      if (currentSession == null) {
+        lastUploadError = '学在浙大未登录或统一身份认证凭据无效';
+        return null;
+      }
     }
     Cookie activeSession = currentSession;
 
-    // 策略 1（官方默认）：两阶段凭据上传（先发轻量 JSON 申请上传凭据，拿到 upload_url 后单次流式直传文件字节）
+    // 策略 1（官方默认）：两阶段凭据上传（先发轻量 JSON 申请上传凭据，拿到 upload_url 后流式直传文件字节）
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         final ticketUri = Uri.parse('https://courses.zju.edu.cn/api/uploads');
@@ -668,12 +966,18 @@ class Courses {
         ticketReq.headers.set(
             HttpHeaders.contentTypeHeader, 'application/json;charset=utf-8');
         ticketReq.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        ticketReq.headers.set('Origin', 'https://courses.zju.edu.cn');
+        ticketReq.headers.set(
+            HttpHeaders.refererHeader, 'https://courses.zju.edu.cn/');
 
         final ticketPayload = jsonEncode({
           'name': fileName,
-          'size': fileBytes.length,
+          'size': resolvedSize,
           'parent_type': 'submission_upload',
           'parent_id': 0,
+          'is_scorm': false,
+          'is_marked_attachment': false,
+          'embed_material_type': '',
         });
         final payloadBytes = utf8.encode(ticketPayload);
         ticketReq.contentLength = payloadBytes.length;
@@ -687,116 +991,194 @@ class Courses {
             ticketResp.statusCode == HttpStatus.created) {
           final ticketBody =
               await readResponseBody(ticketResp, context: '学在浙大上传凭据接口');
+          if (looksLikeHtml(ticketBody)) {
+            if (attempt == 0) {
+              final refreshed =
+                  await ensureSession(httpClient, forceRefresh: true);
+              if (refreshed != null) {
+                activeSession = refreshed;
+                continue;
+              }
+            }
+            lastUploadError = '学在浙大登录会话已失效，请重新登录';
+            break;
+          }
           final ticketJson = decodeJsonMap(ticketBody, context: '学在浙大上传凭据');
           final uploadId = (ticketJson['id'] as num?)?.toInt();
           final uploadUrlStr = ticketJson['upload_url']?.toString();
+          final rawFormParams =
+              ticketJson['upload_form_params'] ?? ticketJson['upload_params'];
+          final extraFormFields = rawFormParams is Map
+              ? Map<String, dynamic>.from(rawFormParams)
+              : null;
 
           if (uploadId != null) {
             if (uploadUrlStr == null || uploadUrlStr.isEmpty) {
-              onProgress?.call(fileBytes.length, fileBytes.length);
+              onProgress?.call(resolvedSize, resolvedSize);
               return uploadId;
             }
-            final streamed = await _streamBytesToUploadUrl(
+            final streamed = await _streamToUploadUrl(
               httpClient: httpClient,
               session: activeSession,
               uploadUrlStr: uploadUrlStr,
               fileName: fileName,
-              fileBytes: fileBytes,
+              openStream: openStream,
+              fileLength: resolvedSize,
               uploadId: uploadId,
+              extraFormFields: extraFormFields,
               onProgress: onProgress,
             );
-            if (streamed) return uploadId;
+            if (streamed) {
+              lastUploadError = null;
+              return uploadId;
+            }
           }
           break;
         } else {
-          await ticketResp.drain<void>();
+          final errBody = await readResponseBody(
+            ticketResp,
+            context: '学在浙大上传凭据异常响应',
+          );
           if (attempt == 0 &&
               (ticketResp.statusCode == HttpStatus.unauthorized ||
-                  ticketResp.statusCode == HttpStatus.found)) {
-            final refreshed = await ensureSession(httpClient);
+                  isHttpRedirectStatus(ticketResp.statusCode))) {
+            final refreshed =
+                await ensureSession(httpClient, forceRefresh: true);
             if (refreshed != null) {
               activeSession = refreshed;
               continue;
             }
           }
+          lastUploadError =
+              '申请上传凭据失败（HTTP ${ticketResp.statusCode}'
+              '${errBody.trim().isNotEmpty ? "：${responseSummary(errBody)}" : ""}）';
+          DiagnosticLogService.instance.record(
+            level: CelechronLogLevel.warning,
+            module: '学在浙大作业上传',
+            operation: 'requestUploadTicket',
+            requestUri: ticketUri,
+            statusCode: ticketResp.statusCode,
+            message: lastUploadError,
+          );
           break;
         }
       } catch (e) {
+        lastUploadError = '申请上传凭据异常：$e';
         debugPrint('uploadSubmissionFile Strategy 1 (ticketed) error: $e');
+        if (attempt == 0) {
+          continue;
+        }
         break;
       }
     }
 
-    // 策略 2（回退）：直接通过 multipart/form-data POST 上传至 /api/uploads
-    try {
-      final boundary =
-          '----TronClassBoundary${DateTime.now().millisecondsSinceEpoch}';
-      final env = _buildMultipartEnvelope(
-        boundary: boundary,
-        fileName: fileName,
-      );
-
-      final uploadUri = Uri.parse('https://courses.zju.edu.cn/api/uploads');
-      final req = await httpClient.postUrl(uploadUri).timeout(
-            const Duration(seconds: 35),
-            onTimeout: () => throw requestTimeout(),
-          );
-      req.followRedirects = false;
-      req.cookies.add(activeSession);
-      req.headers.set(HttpHeaders.contentTypeHeader,
-          'multipart/form-data; boundary=$boundary');
-      req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-      await _writeRequestBytesWithProgress(
-        req,
-        fileBytes: fileBytes,
-        prefixBytes: env.prefix,
-        suffixBytes: env.suffix,
-        onProgress: onProgress,
-      );
-
-      final resp = await req.close().timeout(
-            const Duration(seconds: 120),
-            onTimeout: () => throw requestTimeout(),
-          );
-
-      if (resp.statusCode == HttpStatus.ok ||
-          resp.statusCode == HttpStatus.created) {
-        final body = await readResponseBody(resp, context: '学在浙大直接上传接口');
-        final json = decodeJsonMap(body, context: '学在浙大上传响应');
-        final uploadId = (json['id'] as num?)?.toInt();
-        final uploadUrlStr = json['upload_url']?.toString();
-
-        if (uploadId != null) {
-          if (uploadUrlStr == null || uploadUrlStr.isEmpty) {
-            onProgress?.call(fileBytes.length, fileBytes.length);
-            return uploadId;
-          }
-          final streamed = await _streamBytesToUploadUrl(
-            httpClient: httpClient,
-            session: activeSession,
-            uploadUrlStr: uploadUrlStr,
+    // 策略 2（回退，仅在文件 <= 20MB 时尝试主站直传，避免超大文件在 :443 API 网关触发 413 浪费流量）
+    if (resolvedSize <= 20 * 1024 * 1024) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final boundary =
+              '----TronClassBoundary${DateTime.now().millisecondsSinceEpoch}';
+          final env = _buildMultipartEnvelope(
+            boundary: boundary,
             fileName: fileName,
-            fileBytes: fileBytes,
-            uploadId: uploadId,
+          );
+
+          final uploadUri = Uri.parse('https://courses.zju.edu.cn/api/uploads');
+          final req = await httpClient.postUrl(uploadUri).timeout(
+                const Duration(seconds: 35),
+                onTimeout: () => throw requestTimeout(),
+              );
+          req.followRedirects = false;
+          req.cookies.add(activeSession);
+          req.headers.set(HttpHeaders.contentTypeHeader,
+              'multipart/form-data; boundary=$boundary');
+          req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+          await _writeRequestStreamWithProgress(
+            req,
+            openStream: openStream,
+            fileLength: resolvedSize,
+            prefixBytes: env.prefix,
+            suffixBytes: env.suffix,
             onProgress: onProgress,
           );
-          if (streamed) return uploadId;
-        }
-      } else {
-        await resp.drain<void>();
-        if (resp.statusCode == HttpStatus.unauthorized ||
-            resp.statusCode == HttpStatus.found) {
-          final refreshed = await ensureSession(httpClient);
-          if (refreshed != null) activeSession = refreshed;
+
+          final resp = await req.close().timeout(
+                const Duration(seconds: 120),
+                onTimeout: () => throw requestTimeout(),
+              );
+
+          if (resp.statusCode == HttpStatus.ok ||
+              resp.statusCode == HttpStatus.created) {
+            final body = await readResponseBody(resp, context: '学在浙大直接上传接口');
+            if (looksLikeHtml(body)) {
+              if (attempt == 0) {
+                final refreshed =
+                    await ensureSession(httpClient, forceRefresh: true);
+                if (refreshed != null) {
+                  activeSession = refreshed;
+                  continue;
+                }
+              }
+              break;
+            }
+            final json = decodeJsonMap(body, context: '学在浙大上传响应');
+            final uploadId = (json['id'] as num?)?.toInt();
+            final uploadUrlStr = json['upload_url']?.toString();
+            final rawFormParams =
+                json['upload_form_params'] ?? json['upload_params'];
+            final extraFormFields = rawFormParams is Map
+                ? Map<String, dynamic>.from(rawFormParams)
+                : null;
+
+            if (uploadId != null) {
+              if (uploadUrlStr == null || uploadUrlStr.isEmpty) {
+                lastUploadError = null;
+                onProgress?.call(resolvedSize, resolvedSize);
+                return uploadId;
+              }
+              final streamed = await _streamToUploadUrl(
+                httpClient: httpClient,
+                session: activeSession,
+                uploadUrlStr: uploadUrlStr,
+                fileName: fileName,
+                openStream: openStream,
+                fileLength: resolvedSize,
+                uploadId: uploadId,
+                extraFormFields: extraFormFields,
+                onProgress: onProgress,
+              );
+              if (streamed) {
+                lastUploadError = null;
+                return uploadId;
+              }
+            }
+            break;
+          } else {
+            await resp.drain<void>();
+            if (attempt == 0 &&
+                (resp.statusCode == HttpStatus.unauthorized ||
+                    isHttpRedirectStatus(resp.statusCode))) {
+              final refreshed =
+                  await ensureSession(httpClient, forceRefresh: true);
+              if (refreshed != null) {
+                activeSession = refreshed;
+                continue;
+              }
+            }
+            break;
+          }
+        } catch (e) {
+          debugPrint(
+              'uploadSubmissionFile Strategy 2 (direct multipart) error: $e');
+          break;
         }
       }
-    } catch (e) {
-      debugPrint(
-          'uploadSubmissionFile Strategy 2 (direct multipart) error: $e');
     }
 
-    // 策略 3（回退）：课程级接口（POST /api/courses/$courseId/uploads）
-    if (courseId != null && courseId.isNotEmpty) {
+    // 策略 3（回退，同样仅限 <= 20MB）：课程级接口（POST /api/courses/$courseId/uploads）
+    if (courseId != null &&
+        courseId.isNotEmpty &&
+        resolvedSize <= 20 * 1024 * 1024) {
       try {
         final boundary =
             '----TronClassBoundary${DateTime.now().millisecondsSinceEpoch}';
@@ -812,13 +1194,15 @@ class Courses {
               const Duration(seconds: 35),
               onTimeout: () => throw requestTimeout(),
             );
+        req.followRedirects = false;
         req.cookies.add(activeSession);
         req.headers.set(HttpHeaders.contentTypeHeader,
             'multipart/form-data; boundary=$boundary');
         req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-        await _writeRequestBytesWithProgress(
+        await _writeRequestStreamWithProgress(
           req,
-          fileBytes: fileBytes,
+          openStream: openStream,
+          fileLength: resolvedSize,
           prefixBytes: env.prefix,
           suffixBytes: env.suffix,
           onProgress: onProgress,
@@ -831,11 +1215,14 @@ class Courses {
         if (resp.statusCode == HttpStatus.ok ||
             resp.statusCode == HttpStatus.created) {
           final body = await readResponseBody(resp, context: '课程级上传响应');
-          final json = decodeJsonMap(body, context: '课程级上传响应');
-          final uploadId = (json['id'] as num?)?.toInt();
-          if (uploadId != null) {
-            onProgress?.call(fileBytes.length, fileBytes.length);
-            return uploadId;
+          if (!looksLikeHtml(body)) {
+            final json = decodeJsonMap(body, context: '课程级上传响应');
+            final uploadId = (json['id'] as num?)?.toInt();
+            if (uploadId != null) {
+              lastUploadError = null;
+              onProgress?.call(resolvedSize, resolvedSize);
+              return uploadId;
+            }
           }
         } else {
           await resp.drain<void>();
@@ -846,6 +1233,12 @@ class Courses {
       }
     }
 
+    DiagnosticLogService.instance.record(
+      level: CelechronLogLevel.error,
+      module: '学在浙大作业上传',
+      operation: 'uploadSubmissionFile',
+      message: '附件 $fileName ($resolvedSize bytes) 上传失败：${lastUploadError ?? "未知原因"}',
+    );
     return null;
   }
 
@@ -859,10 +1252,14 @@ class Courses {
     String? content,
     Cookie? sessionCookie,
   }) async {
+    lastSubmitError = null;
     var session = sessionCookie ?? cachedSession;
     if (session == null) {
       session = await ensureSession(httpClient);
-      if (session == null) return false;
+      if (session == null) {
+        lastSubmitError = '学在浙大未登录或会话无效';
+        return false;
+      }
     }
 
     final candidateUris = <Uri>[
@@ -882,42 +1279,170 @@ class Courses {
               'https://courses.zju.edu.cn/api/course/$courseId/homework-activities/$activityId/submissions'));
     }
 
-    for (final uri in candidateUris) {
+    var sessionRefreshed = false;
+    final payloadBytes = utf8.encode(jsonEncode({
+      'uploads': uploadIds,
+      'comment': comment ?? '',
+      'is_draft': false,
+      'content': content ?? '',
+    }));
+
+    for (var i = 0; i < candidateUris.length; i++) {
+      final uri = candidateUris[i];
       try {
         final request = await httpClient.postUrl(uri).timeout(
               const Duration(seconds: 15),
               onTimeout: () => throw requestTimeout(),
             );
-        request.cookies.add(session);
+        request.followRedirects = false;
+        request.cookies.add(session!);
         request.headers.set(
             HttpHeaders.contentTypeHeader, 'application/json;charset=utf-8');
         request.headers.set(HttpHeaders.acceptHeader, 'application/json');
-
-        final payload = jsonEncode({
-          'uploads': uploadIds,
-          'comment': comment ?? '',
-          'is_draft': false,
-          'content': content ?? '',
-        });
-        request.contentLength = utf8.encode(payload).length;
-        request.write(payload);
+        request.headers.set('Origin', 'https://courses.zju.edu.cn');
+        request.headers.set(
+            HttpHeaders.refererHeader, 'https://courses.zju.edu.cn/');
+        request.contentLength = payloadBytes.length;
+        request.add(payloadBytes);
 
         final response = await request.close().timeout(
-              const Duration(seconds: 15),
+              const Duration(seconds: 20),
               onTimeout: () => throw requestTimeout(),
             );
 
         if (response.statusCode == HttpStatus.ok ||
             response.statusCode == HttpStatus.created ||
             response.statusCode == HttpStatus.noContent) {
+          final body = await readResponseBody(
+            response,
+            context: '学在浙大作业提交响应',
+          );
+          if (looksLikeHtml(body)) {
+            if (!sessionRefreshed) {
+              sessionRefreshed = true;
+              final refreshed =
+                  await ensureSession(httpClient, forceRefresh: true);
+              if (refreshed != null) {
+                session = refreshed;
+                i--;
+                continue;
+              }
+            }
+            lastSubmitError = '学在浙大会话已过期';
+            continue;
+          }
+          lastSubmitError = null;
           return true;
         }
+
+        final errBody = await readResponseBody(
+          response,
+          context: '学在浙大作业提交异常响应',
+        );
+        if (!sessionRefreshed &&
+            (response.statusCode == HttpStatus.unauthorized ||
+                isHttpRedirectStatus(response.statusCode))) {
+          sessionRefreshed = true;
+          final refreshed =
+              await ensureSession(httpClient, forceRefresh: true);
+          if (refreshed != null) {
+            session = refreshed;
+            i--;
+            continue;
+          }
+        }
+        if (response.statusCode != HttpStatus.notFound &&
+            response.statusCode != HttpStatus.methodNotAllowed) {
+          String? serverMsg;
+          try {
+            final errJson = jsonDecode(errBody);
+            if (errJson is Map) {
+              serverMsg = (errJson['message'] ?? errJson['error'])?.toString();
+            }
+          } catch (_) {}
+          lastSubmitError = serverMsg != null && serverMsg.trim().isNotEmpty
+              ? 'HTTP ${response.statusCode}：$serverMsg'
+              : 'HTTP ${response.statusCode}';
+        }
       } catch (e) {
+        lastSubmitError = '$e';
         debugPrint('submitHomework ($uri) error: $e');
       }
     }
 
     return false;
+  }
+
+  /// 轻量快速拉取学在浙大待办列表并同步完成状态（供系统分享选作业弹窗秒级刷新使用，不触发教务全量爬虫）
+  static Future<List<Todo>?> fetchLiveTodosFast(
+    HttpClient httpClient, {
+    DatabaseHelper? db,
+  }) async {
+    var session = cachedSession ?? await ensureSession(httpClient);
+    if (session == null) return null;
+
+    Map<String, dynamic>? todoData;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final req = await httpClient.getUrl(_todoUri).timeout(
+              const Duration(seconds: 8),
+              onTimeout: () => throw requestTimeout(),
+            );
+        req.followRedirects = false;
+        req.cookies.add(session!);
+        req.headers.set(HttpHeaders.acceptHeader, 'application/json');
+        final resp = await req.close().timeout(
+              const Duration(seconds: 8),
+              onTimeout: () => throw requestTimeout(),
+            );
+        if (resp.statusCode == HttpStatus.ok) {
+          final body = await readResponseBody(resp, context: '学在浙大快速待办拉取');
+          if (!looksLikeHtml(body)) {
+            final parsed = decodeJsonMap(body, context: '学在浙大快速待办');
+            if (!jsonIndicatesAuthenticationFailure(parsed)) {
+              todoData = parsed;
+              break;
+            }
+          }
+        } else {
+          await resp.drain<void>();
+        }
+        if (attempt == 0) {
+          final refreshed = await ensureSession(httpClient, forceRefresh: true);
+          if (refreshed != null) {
+            session = refreshed;
+            continue;
+          }
+        }
+      } catch (e) {
+        debugPrint('fetchLiveTodosFast error: $e');
+        if (attempt == 0) continue;
+      }
+      break;
+    }
+
+    if (todoData == null) return null;
+    try {
+      final rawJson = jsonEncode(todoData);
+      await db?.setCachedWebPage('courses_todo', rawJson);
+      await db?.setCachedWebPage(
+        'courses_todo_timestamp',
+        DateTime.now().toUtc().toIso8601String(),
+      );
+    } catch (_) {}
+
+    final todos = Todo.getAllFromCourses(todoData);
+    final courseIds = todos
+        .map((t) => t.resolvedCourseId)
+        .where((cid) => cid.isNotEmpty)
+        .toSet();
+    if (courseIds.isNotEmpty) {
+      try {
+        final helper = Courses().._session = session;
+        await helper._probeActivitiesCompleteness(httpClient, courseIds, todos);
+      } catch (_) {}
+    }
+    return todos;
   }
 
   /// 撤回作业提交
@@ -927,48 +1452,59 @@ class Courses {
     String? activityId,
     Cookie? sessionCookie,
   }) async {
-    final session = sessionCookie ?? cachedSession;
+    var session = sessionCookie ?? cachedSession;
+    session ??= await ensureSession(httpClient);
     if (session == null) return false;
 
-    try {
-      final uri = Uri.parse(
-          'https://courses.zju.edu.cn/api/submissions/$submissionId/retract');
-      final request = await httpClient.putUrl(uri).timeout(
-            const Duration(seconds: 10),
-            onTimeout: () => throw requestTimeout(),
-          );
-      request.cookies.add(session);
-      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    final uris = <Uri>[
+      if (submissionId.isNotEmpty)
+        Uri.parse(
+            'https://courses.zju.edu.cn/api/submissions/$submissionId/retract'),
+      if (activityId != null && activityId.isNotEmpty)
+        Uri.parse(
+            'https://courses.zju.edu.cn/api/course/activities/$activityId/submissions/retract'),
+    ];
+    var sessionRefreshed = false;
 
-      final response = await request.close().timeout(
-            const Duration(seconds: 10),
-            onTimeout: () => throw requestTimeout(),
-          );
-
-      if (response.statusCode == HttpStatus.ok ||
-          response.statusCode == HttpStatus.noContent) {
-        return true;
-      }
-
-      if (activityId != null && activityId.isNotEmpty) {
-        final altUri = Uri.parse(
-            'https://courses.zju.edu.cn/api/course/activities/$activityId/submissions/retract');
-        final altReq = await httpClient.putUrl(altUri).timeout(
+    for (var i = 0; i < uris.length; i++) {
+      final uri = uris[i];
+      try {
+        final request = await httpClient.putUrl(uri).timeout(
               const Duration(seconds: 10),
               onTimeout: () => throw requestTimeout(),
             );
-        altReq.cookies.add(session);
-        final altResp = await altReq.close();
-        if (altResp.statusCode == HttpStatus.ok ||
-            altResp.statusCode == HttpStatus.noContent) {
+        request.followRedirects = false;
+        request.cookies.add(session!);
+        request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+
+        final response = await request.close().timeout(
+              const Duration(seconds: 10),
+              onTimeout: () => throw requestTimeout(),
+            );
+        final body = await readResponseBody(response, context: '撤回作业响应');
+        if ((response.statusCode == HttpStatus.ok ||
+                response.statusCode == HttpStatus.noContent) &&
+            !looksLikeHtml(body)) {
           return true;
         }
+        if (!sessionRefreshed &&
+            (response.statusCode == HttpStatus.unauthorized ||
+                isHttpRedirectStatus(response.statusCode) ||
+                looksLikeHtml(body))) {
+          sessionRefreshed = true;
+          final refreshed =
+              await ensureSession(httpClient, forceRefresh: true);
+          if (refreshed != null) {
+            session = refreshed;
+            i--;
+            continue;
+          }
+        }
+      } catch (e) {
+        debugPrint('retractHomework ($uri) error: $e');
       }
-      return false;
-    } catch (e) {
-      debugPrint('retractHomework error: $e');
-      return false;
     }
+    return false;
   }
 
   Future<void> _probeActivitiesCompleteness(
@@ -1375,18 +1911,28 @@ class Courses {
             'hop=$redirectCount；发送Cookie名称=${cookieNames(outgoingCookies)}',
       );
 
-      final request = await httpClient.getUrl(current).timeout(
-            const Duration(seconds: 8),
-            onTimeout: () => throw requestTimeout(),
-          );
-
-      request.followRedirects = false;
-      request.cookies.addAll(outgoingCookies);
-
-      final response = await request.close().timeout(
-            const Duration(seconds: 8),
-            onTimeout: () => throw requestTimeout(),
-          );
+      late HttpClientResponse response;
+      for (var hopTry = 0; hopTry < 3; hopTry++) {
+        try {
+          final request = await httpClient.getUrl(current).timeout(
+                const Duration(seconds: 10),
+                onTimeout: () => throw requestTimeout(),
+              );
+          request.followRedirects = false;
+          request.cookies.addAll(outgoingCookies);
+          response = await request.close().timeout(
+                const Duration(seconds: 10),
+                onTimeout: () => throw requestTimeout(),
+              );
+          break;
+        } on HandshakeException {
+          if (hopTry == 2) rethrow;
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+        } on SocketException {
+          if (hopTry == 2) rethrow;
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+        }
+      }
 
       final responseCookies = List<Cookie>.from(response.cookies);
 

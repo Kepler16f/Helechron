@@ -106,10 +106,12 @@ class DesktopNativeService {
       final list = <Map<String, dynamic>>[];
       for (final f in files.take(maxCount)) {
         final path = f.path;
-        if (path == null) continue;
-        final bytes = await File(path).readAsBytes();
-        if (bytes.isEmpty) continue;
-        list.add({'name': f.name, 'size': bytes.length, 'bytes': bytes});
+        if (path == null || path.isEmpty) continue;
+        final entity = File(path);
+        if (!await entity.exists()) continue;
+        final len = await entity.length();
+        if (len <= 0) continue;
+        list.add({'name': f.name, 'size': len, 'path': path});
       }
       return list;
     } catch (e) {

@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.StrictMode
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -30,10 +31,13 @@ class MainActivity : FlutterActivity() {
         private const val REQ_FULLSCREEN_VIDEO = 4202
         private const val PREF_DIR_URI_MAP = "pickedDirTreeUriMap"
         private const val PREF_FILE_URI_MAP = "pickedFileUriMap"
+        private const val EXTRA_SHARE_HANDLED = "__helechron_share_handled"
     }
 
     private var widgetChannel: MethodChannel? = null
     private var pendingRoute: String? = null
+    private val pendingSharedFilesLock = Any()
+    private val pendingSharedFiles = ArrayList<Map<String, Any>>()
     private var pendingDirPickResult: MethodChannel.Result? = null
     private var pendingFullscreenVideoResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -45,16 +49,151 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIntent(intent)
     }
 
     private fun handleIntent(intent: Intent?) {
-        val target = intent?.getStringExtra(EXTRA_TARGET)
-            ?: intent?.data?.host?.takeIf { it.isNotEmpty() }
+        if (intent == null) return
+        val action = intent.action ?: ""
+        if ((action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) &&
+            !intent.getBooleanExtra(EXTRA_SHARE_HANDLED, false)
+        ) {
+            intent.putExtra(EXTRA_SHARE_HANDLED, true)
+            val uris = extractIncomingShareUris(intent)
+            if (uris.isNotEmpty()) {
+                stageIncomingSharedUris(uris)
+            }
+            return
+        }
+
+        val target = intent.getStringExtra(EXTRA_TARGET)
+            ?: intent.data?.takeIf { it.scheme == "celechron" }?.host?.takeIf { it.isNotEmpty() }
         if (!target.isNullOrEmpty()) {
             pendingRoute = target
             widgetChannel?.invokeMethod("onWidgetRoute", mapOf("target" to target))
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractIncomingShareUris(intent: Intent): List<Uri> {
+        val uris = LinkedHashSet<Uri>()
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
+                }
+                if (streamUri != null) {
+                    uris.add(streamUri)
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                list?.forEach { u -> uris.add(u) }
+            }
+        }
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { u -> uris.add(u) }
+            }
+        }
+        return uris.filter { it.scheme != "celechron" }
+    }
+
+    private fun resolveDisplayNameForUri(uri: Uri, index: Int): String {
+        var displayName = ""
+        if (uri.scheme == "content") {
+            try {
+                contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && cursor.moveToFirst()) {
+                        displayName = cursor.getString(idx)?.trim().orEmpty()
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        if (displayName.isEmpty()) {
+            displayName = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+        }
+        if (displayName.isEmpty()) {
+            displayName = "shared_attachment_${index + 1}"
+        }
+        if (!displayName.contains('.')) {
+            val mime = try {
+                contentResolver.getType(uri)
+            } catch (_: Exception) {
+                null
+            }
+            val ext = if (!mime.isNullOrBlank()) {
+                MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+            } else {
+                null
+            }
+            if (!ext.isNullOrBlank()) {
+                displayName = "$displayName.$ext"
+            }
+        }
+        return displayName.replace(Regex("[\\\\/:*?\"<>|\\r\\n]"), "_").trim()
+            .ifEmpty { "shared_attachment_${index + 1}" }
+    }
+
+    private fun stageIncomingSharedUris(uris: List<Uri>) {
+        Thread {
+            val stagedBatch = ArrayList<Map<String, Any>>()
+            val baseDir = File(context.cacheDir, "shared_homework")
+            val ts = System.currentTimeMillis()
+            uris.take(20).forEachIndexed { idx, uri ->
+                try {
+                    val fileName = resolveDisplayNameForUri(uri, idx)
+                    val slotDir = File(baseDir, "${ts}_$idx")
+                    if (!slotDir.exists()) slotDir.mkdirs()
+                    val destFile = File(slotDir, fileName)
+                    contentResolver.openInputStream(uri)?.use { inp ->
+                        destFile.outputStream().use { out ->
+                            inp.copyTo(out, 64 * 1024)
+                        }
+                    }
+                    val len = destFile.length()
+                    if (destFile.exists() && len > 0L) {
+                        stagedBatch.add(
+                            mapOf(
+                                "name" to fileName,
+                                "size" to len,
+                                "path" to destFile.absolutePath
+                            )
+                        )
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            if (stagedBatch.isNotEmpty()) {
+                var totalCount = 0
+                synchronized(pendingSharedFilesLock) {
+                    pendingSharedFiles.addAll(stagedBatch)
+                    totalCount = pendingSharedFiles.size
+                }
+                mainHandler.post {
+                    widgetChannel?.invokeMethod(
+                        "onSharedFilesAvailable",
+                        mapOf("count" to totalCount)
+                    )
+                }
+            }
+        }.start()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -105,6 +244,14 @@ class MainActivity : FlutterActivity() {
                     val route = pendingRoute
                     pendingRoute = null
                     result.success(route)
+                }
+                "consumePendingSharedFiles" -> {
+                    val drained: List<Map<String, Any>>
+                    synchronized(pendingSharedFilesLock) {
+                        drained = ArrayList(pendingSharedFiles)
+                        pendingSharedFiles.clear()
+                    }
+                    result.success(drained)
                 }
                 "openFileWithSystem" -> {
                     val filePath = call.argument<String>("filePath") ?: ""
@@ -220,6 +367,12 @@ class MainActivity : FlutterActivity() {
         // Deliver pending route if opened from widget before engine ready
         pendingRoute?.let { target ->
             channel.invokeMethod("onWidgetRoute", mapOf("target" to target))
+        }
+        val initialSharedCount = synchronized(pendingSharedFilesLock) {
+            pendingSharedFiles.size
+        }
+        if (initialSharedCount > 0) {
+            channel.invokeMethod("onSharedFilesAvailable", mapOf("count" to initialSharedCount))
         }
     }
 

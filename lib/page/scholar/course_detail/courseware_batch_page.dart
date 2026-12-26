@@ -71,6 +71,7 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
 
   final List<_ManagedCoursewareEntry> _entries = [];
   final Set<String> _selectedKeys = {};
+  final ScrollController _scrollController = ScrollController();
   bool _ascending = true;
 
   String _saveDir = '';
@@ -99,17 +100,18 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
   void dispose() {
     _loadGeneration++;
     _cancelRequested = true;
+    _scrollController.dispose();
     super.dispose();
   }
 
   Future<void> _initAndLoad() async {
     final gen = ++_loadGeneration;
-    await _initSaveDir();
+    await _initSaveDir(notify: !_loading);
     if (!mounted || gen != _loadGeneration) return;
     await _fetchCoursewareList(gen: gen);
   }
 
-  Future<void> _initSaveDir() async {
+  Future<void> _initSaveDir({bool notify = true}) async {
     if (_isCustomSaveDir && _saveDir.isNotEmpty) return;
     var dir = '';
     if (Get.isRegistered<Option>(tag: 'option')) {
@@ -125,14 +127,29 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
         dir = '';
       }
     }
-    if (mounted) {
+    if (!mounted || _saveDir == dir) return;
+    if (notify) {
       setState(() {
         _saveDir = dir;
       });
+    } else {
+      _saveDir = dir;
     }
   }
 
-  Future<String?> _findLocalFile(_ManagedCoursewareEntry entry) async {
+  Future<String> _resolveCachedDefaultDir() async {
+    if (widget.itemsLoader != null) return '';
+    try {
+      return await FileDownloadShareHelper.resolveDefaultSaveDir();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<String?> _findLocalFile(
+    _ManagedCoursewareEntry entry, {
+    String? cachedDefaultDir,
+  }) async {
     final recKey = _recordKey(entry.key);
     if (widget.itemsLoader == null || _saveDir.isNotEmpty) {
       try {
@@ -152,16 +169,13 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
         _saveDir,
     ];
     if (widget.itemsLoader == null) {
-      try {
-        final defaultDir =
-            await FileDownloadShareHelper.resolveDefaultSaveDir();
-        if (defaultDir.isNotEmpty &&
-            !defaultDir.startsWith('content://') &&
-            !defaultDir.startsWith('file://') &&
-            !candidateDirs.contains(defaultDir)) {
-          candidateDirs.add(defaultDir);
-        }
-      } catch (_) {}
+      final defaultDir = cachedDefaultDir ?? await _resolveCachedDefaultDir();
+      if (defaultDir.isNotEmpty &&
+          !defaultDir.startsWith('content://') &&
+          !defaultDir.startsWith('file://') &&
+          !candidateDirs.contains(defaultDir)) {
+        candidateDirs.add(defaultDir);
+      }
     }
 
     final safeName = FileDownloadShareHelper.sanitizeFileName(entry.item.name);
@@ -188,8 +202,12 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
   }
 
   Future<void> _refreshLocalStatuses() async {
+    final cachedDefaultDir = await _resolveCachedDefaultDir();
     for (final entry in _entries) {
-      entry.localFilePath = await _findLocalFile(entry);
+      entry.localFilePath = await _findLocalFile(
+        entry,
+        cachedDefaultDir: cachedDefaultDir,
+      );
     }
     if (mounted) {
       setState(() {});
@@ -205,7 +223,11 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
   }
 
   Future<void> _fetchCoursewareList({required int gen}) async {
-    if (mounted) {
+    if (mounted &&
+        (!_loading ||
+            _fatalError != null ||
+            _entries.isNotEmpty ||
+            _selectedKeys.isNotEmpty)) {
       setState(() {
         _loading = true;
         _fatalError = null;
@@ -260,6 +282,9 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
 
       if (!mounted || gen != _loadGeneration) return;
 
+      final cachedDefaultDir = await _resolveCachedDefaultDir();
+      if (!mounted || gen != _loadGeneration) return;
+
       final built = <_ManagedCoursewareEntry>[];
       for (var i = 0; i < list.length; i++) {
         final item = list[i];
@@ -268,7 +293,10 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
           key: _itemKey(item),
           originalIndex: i,
         );
-        entry.localFilePath = await _findLocalFile(entry);
+        entry.localFilePath = await _findLocalFile(
+          entry,
+          cachedDefaultDir: cachedDefaultDir,
+        );
         built.add(entry);
       }
 
@@ -739,11 +767,13 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
                   ),
                   const SizedBox(width: 8),
                   if (_loading)
-                    const SizedBox(
-                      width: 36,
-                      height: 36,
-                      child: Center(
-                        child: CupertinoActivityIndicator(radius: 9),
+                    const RepaintBoundary(
+                      child: SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: Center(
+                          child: CupertinoActivityIndicator(radius: 9),
+                        ),
                       ),
                     )
                   else
@@ -759,11 +789,12 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
             ),
 
             // 顶部课程概览与多选操作工具栏
-            AelConstrainedWidth(
-              maxWidth: AelBreakpointSpec.maxDetailWidth,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-                child: AelSectionCard(
+            RepaintBoundary(
+              child: AelConstrainedWidth(
+                maxWidth: AelBreakpointSpec.maxDetailWidth,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                  child: AelSectionCard(
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -878,13 +909,14 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
                   ),
                 ),
               ),
+              ),
             ),
 
             // 主列表区域
             Expanded(child: _buildBody(context, colors)),
 
             // 底部固定操作栏
-            _buildBottomBar(context, colors),
+            RepaintBoundary(child: _buildBottomBar(context, colors)),
           ],
         ),
       ),
@@ -897,7 +929,9 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const CupertinoActivityIndicator(radius: 13),
+            const RepaintBoundary(
+              child: CupertinoActivityIndicator(radius: 13),
+            ),
             const SizedBox(height: 12),
             Text(
               '正在同步学在浙大与智云课堂课件...',
@@ -938,9 +972,22 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
       );
     }
 
+    final selectedCardBg = Color.alphaBlend(
+      colors.primaryContainer.withValues(alpha: 0.35),
+      colors.cardBg,
+    );
+
     return ListView.separated(
+      controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 20),
       itemCount: _entries.length,
+      findItemIndexCallback: (Key key) {
+        if (key is ValueKey<String>) {
+          final idx = _entries.indexWhere((e) => e.key == key.value);
+          return idx >= 0 ? idx : null;
+        }
+        return null;
+      },
       separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (ctx, idx) {
         final entry = _entries[idx];
@@ -950,14 +997,13 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
         final isDownloaded = entry.localFilePath != null;
 
         return AelConstrainedWidth(
+          key: ValueKey<String>(entry.key),
           maxWidth: AelBreakpointSpec.maxDetailWidth,
           child: AelSectionCard(
             onTap: () => _toggleSelection(entry.key),
             cornerRadius: AelRadius.tile,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            backgroundColor: isSelected
-                ? colors.primaryContainer.withValues(alpha: 0.35)
-                : colors.cardBg,
+            backgroundColor: isSelected ? selectedCardBg : colors.cardBg,
             child: Row(
               children: [
                 Padding(
@@ -1019,9 +1065,11 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
                 ),
                 if (isBusy) ...[
                   const SizedBox(width: 8),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 6),
-                    child: CupertinoActivityIndicator(radius: 8),
+                  const RepaintBoundary(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 6),
+                      child: CupertinoActivityIndicator(radius: 8),
+                    ),
                   ),
                 ] else if (isDownloaded) ...[
                   const SizedBox(width: 8),
@@ -1050,32 +1098,32 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
     required Color fg,
     required VoidCallback? onTap,
   }) {
+    final disabled = onTap == null;
+    final effectiveBg = disabled ? bg.withValues(alpha: 0.5) : bg;
+    final effectiveFg = disabled ? fg.withValues(alpha: 0.5) : fg;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Opacity(
-        opacity: onTap == null ? 0.5 : 1,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 12.5, color: fg),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: fg,
-                ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: effectiveBg,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 12.5, color: effectiveFg),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: effectiveFg,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1147,7 +1195,9 @@ class _CoursewareBatchPageState extends State<CoursewareBatchPage> {
                 if (_isBatchProcessing) ...[
                   Row(
                     children: [
-                      const CupertinoActivityIndicator(radius: 8),
+                      const RepaintBoundary(
+                        child: CupertinoActivityIndicator(radius: 8),
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Column(

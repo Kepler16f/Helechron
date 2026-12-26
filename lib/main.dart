@@ -28,6 +28,7 @@ import 'package:celechron/services/desktop_window_service.dart';
 import 'package:celechron/services/diagnostic_log_service.dart';
 import 'package:celechron/services/refresh_coordinator.dart';
 import 'package:celechron/services/scholar_widget_sync.dart';
+import 'package:celechron/services/shared_homework_service.dart';
 import 'package:celechron/worker/desktop_background_refresh.dart';
 import 'package:celechron/worker/ecard_widget_messenger.dart';
 import 'package:celechron/database/database_helper.dart';
@@ -95,6 +96,7 @@ Future<void> _bootstrap() async {
     ECardWidgetMessenger.installNativeHandler();
     OhosNativeService.instance.installWidgetRouteHandler(_handleWidgetRoute);
     OhosNativeService.instance.installBackPressedHandler(_handleBackPressed);
+    SharedHomeworkService.instance.install();
   }
 
   // 尽可能早地声明前台活跃
@@ -188,8 +190,9 @@ Future<void> _bootstrap() async {
   }
 
   if (!PlatformFeatures.isDesktop) {
-    // 领取冷启动时由小组件传入的待处理路由
+    // 领取冷启动时由小组件传入的待处理路由及系统分享面板传入的作业文件
     unawaited(_consumePendingWidgetRoute());
+    unawaited(SharedHomeworkService.instance.consumeAndHandlePending());
   }
 }
 
@@ -431,6 +434,7 @@ class _CelechronAppState extends State<CelechronApp>
         unawaited(DesktopTrayService.instance.refreshMenu());
       } else {
         unawaited(_consumePendingWidgetRoute());
+        unawaited(SharedHomeworkService.instance.consumeAndHandlePending());
         // 回到前台立即刷新一次（定时器可能已被系统挂起）
         ScholarWidgetSync.sync();
         unawaited(ECardWidgetMessenger.updatePaymentCode());

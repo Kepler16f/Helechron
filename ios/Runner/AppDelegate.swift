@@ -23,7 +23,10 @@ private final class ZhiyunAVPlayerViewController: AVPlayerViewController {
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, AVPlayerViewControllerDelegate, UIDocumentPickerDelegate {
+  private var widgetChannel: FlutterMethodChannel?
   private var pendingRoute: String?
+  private var pendingSharedFiles: [[String: Any]] = []
+  private var recentSharedUrlTimestamps: [String: TimeInterval] = [:]
   private var documentInteractionController: UIDocumentInteractionController?
   private weak var presentingVideoHostController: UIViewController?
   private var activePipPlayerController: AVPlayerViewController?
@@ -61,6 +64,7 @@ private final class ZhiyunAVPlayerViewController: AVPlayerViewController {
       name: "top.celechron.celechron/widget",
       binaryMessenger: controller.binaryMessenger
     )
+    self.widgetChannel = widgetChannel
     widgetChannel.setMethodCallHandler { [weak self] (call, result) in
       let defaults = UserDefaults(suiteName: "group.top.celechron.aelechron") ?? UserDefaults.standard
       switch call.method {
@@ -108,6 +112,11 @@ private final class ZhiyunAVPlayerViewController: AVPlayerViewController {
         let route = self?.pendingRoute
         self?.pendingRoute = nil
         result(route)
+
+      case "consumePendingSharedFiles":
+        let files = self?.pendingSharedFiles ?? []
+        self?.pendingSharedFiles.removeAll()
+        result(files)
 
       case "openFileWithSystem":
         if let args = call.arguments as? [String: Any],
@@ -583,22 +592,88 @@ private final class ZhiyunAVPlayerViewController: AVPlayerViewController {
     }
   }
 
+  func handleIncomingFileUrls(_ urls: [URL]) {
+    let now = Date().timeIntervalSince1970
+    recentSharedUrlTimestamps = recentSharedUrlTimestamps.filter { now - $0.value < 2.5 }
+
+    let baseDir = FileManager.default.temporaryDirectory.appendingPathComponent("shared_homework", isDirectory: true)
+    try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+
+    var addedCount = 0
+    for (idx, url) in urls.enumerated() where url.isFileURL {
+      let key = url.standardizedFileURL.path
+      if let prev = recentSharedUrlTimestamps[key], now - prev < 2.0 {
+        continue
+      }
+      recentSharedUrlTimestamps[key] = now
+
+      let scoped = url.startAccessingSecurityScopedResource()
+      defer {
+        if scoped {
+          url.stopAccessingSecurityScopedResource()
+        }
+      }
+
+      let rawName = url.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+      let safeName = rawName.isEmpty ? "shared_attachment_\(idx + 1)" : rawName
+      let slotDir = baseDir.appendingPathComponent("\(Int64(now * 1000))_\(idx)", isDirectory: true)
+      do {
+        try FileManager.default.createDirectory(at: slotDir, withIntermediateDirectories: true)
+        let dstUrl = slotDir.appendingPathComponent(safeName)
+        if FileManager.default.fileExists(atPath: dstUrl.path) {
+          try FileManager.default.removeItem(at: dstUrl)
+        }
+        try FileManager.default.copyItem(at: url, to: dstUrl)
+        let attrs = try FileManager.default.attributesOfItem(atPath: dstUrl.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        if size > 0 {
+          pendingSharedFiles.append([
+            "name": safeName,
+            "size": size,
+            "path": dstUrl.path
+          ])
+          addedCount += 1
+        }
+        // Clean up Documents/Inbox copy created by iOS when LSSupportsOpeningDocumentsInPlace is false
+        if url.path.contains("/Documents/Inbox/") {
+          try? FileManager.default.removeItem(at: url)
+        }
+      } catch {
+        continue
+      }
+    }
+
+    if addedCount > 0 {
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self else { return }
+        if self.widgetChannel == nil {
+          self.setupWidgetMethodChannel()
+        }
+        self.widgetChannel?.invokeMethod(
+          "onSharedFilesAvailable",
+          arguments: ["count": self.pendingSharedFiles.count]
+        )
+      }
+    }
+  }
+
   override func application(
     _ app: UIApplication,
     open url: URL,
     options: [UIApplication.OpenURLOptionsKey : Any] = [:]
   ) -> Bool {
+    if url.isFileURL {
+      handleIncomingFileUrls([url])
+      return true
+    }
     if url.scheme == "celechron" {
       let target = url.host ?? url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
       if !target.isEmpty {
         pendingRoute = target
-        if let controller = window?.rootViewController as? FlutterViewController {
-          let channel = FlutterMethodChannel(
-            name: "top.celechron.celechron/widget",
-            binaryMessenger: controller.binaryMessenger
-          )
-          channel.invokeMethod("onWidgetRoute", arguments: ["target": target])
+        if widgetChannel == nil {
+          setupWidgetMethodChannel()
         }
+        widgetChannel?.invokeMethod("onWidgetRoute", arguments: ["target": target])
       }
       return true
     }
