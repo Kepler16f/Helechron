@@ -2,11 +2,22 @@ name: Build Helechron (iOS Unsigned)
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "macOS runner 标签（遇 arm64 拥塞时可切换 Intel 池）"
+        required: false
+        default: macos-latest
+        type: choice
+        options:
+          - macos-latest
+          - macos-15-intel
+          - macos-26-intel
+          - macos-15
 
 jobs:
   ios:
     name: iOS IPA (unsigned)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

@@ -12,10 +12,26 @@ on:
         required: false
         default: false
         type: boolean
+      macos_only:
+        description: "仅构建 macOS Universal（用于单独重跑 macOS）"
+        required: false
+        default: false
+        type: boolean
+      macos_runner:
+        description: "macOS runner 标签（遇 arm64 拥塞时可切换 Intel 池）"
+        required: false
+        default: macos-latest
+        type: choice
+        options:
+          - macos-latest
+          - macos-15-intel
+          - macos-26-intel
+          - macos-15
 
 jobs:
   windows-arm64:
     name: Windows ARM64 (WOA)
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.macos_only == true) }}
     runs-on: windows-11-arm
     steps:
       - name: Checkout repository
@@ -100,7 +116,7 @@ jobs:
 
   windows-x64:
     name: Windows x64
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_all_desktop == true }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_all_desktop == true && inputs.macos_only != true }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -152,8 +168,8 @@ jobs:
 
   macos-universal:
     name: macOS Universal (x64 + arm64)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_all_desktop == true }}
-    runs-on: macos-latest
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.build_all_desktop == true || inputs.macos_only == true) }}
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -201,7 +217,7 @@ jobs:
 
   linux:
     name: Linux (${{ matrix.arch }})
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_all_desktop == true }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_all_desktop == true && inputs.macos_only != true }}
     strategy:
       fail-fast: false
       matrix:
