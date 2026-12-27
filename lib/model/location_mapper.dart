@@ -35,6 +35,7 @@ class CalendarLocationMapper {
     CampusAlias(campusName: '西溪', aliases: ['西溪']),
     CampusAlias(campusName: '华家池', aliases: ['华家池']),
     CampusAlias(campusName: '之江', aliases: ['之江']),
+    CampusAlias(campusName: '海宁', aliases: ['海宁', '国际校区']),
   ];
 
   /// 楼宇映射表：后续按这个数组持续补充即可。
@@ -63,15 +64,81 @@ class CalendarLocationMapper {
     // 其他
     BuildingAlias(campusName: '紫金港', aliases: ['蒙民伟'], fullName: '蒙民伟楼'),
 
-    // TODO: 玉泉
+    // 玉泉校区
+    BuildingAlias(campusName: '玉泉', aliases: ['教1', '教一', '第1教学大楼'], fullName: '玉泉第一教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教2', '教二', '第2教学大楼'], fullName: '玉泉第二教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教3', '教三', '第3教学大楼'], fullName: '玉泉第三教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教4', '教四', '第4教学大楼'], fullName: '玉泉第四教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教5', '教五', '第5教学大楼'], fullName: '玉泉第五教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教6', '教六', '第6教学大楼'], fullName: '玉泉第六教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教7', '教七', '第7教学大楼'], fullName: '玉泉第七教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教8', '教八', '第8教学大楼'], fullName: '玉泉第八教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教9', '教九', '第9教学大楼'], fullName: '玉泉第九教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教10', '教十', '第10教学大楼'], fullName: '玉泉第十教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教11', '教十一', '第11教学大楼'], fullName: '玉泉第十一教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['教12', '教十二', '第12教学大楼'], fullName: '玉泉第十二教学大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['曹光彪', '曹楼'], fullName: '曹光彪大楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['永谦'], fullName: '永谦学生活动中心'),
+    BuildingAlias(campusName: '玉泉', aliases: ['邵科馆'], fullName: '邵逸夫科学馆'),
+    BuildingAlias(campusName: '玉泉', aliases: ['图书馆'], fullName: '玉泉图书馆'),
+    BuildingAlias(campusName: '玉泉', aliases: ['电机楼', '电机工程楼'], fullName: '电机工程楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['物理楼'], fullName: '玉泉物理楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['化工楼'], fullName: '玉泉化工楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['建工楼'], fullName: '玉泉建工楼'),
+    BuildingAlias(campusName: '玉泉', aliases: ['体育馆', '田径场'], fullName: '玉泉体育馆'),
 
-    // TODO: 西溪
+    // 西溪校区
+    BuildingAlias(campusName: '西溪', aliases: ['主楼', '教学主楼'], fullName: '西溪教学主楼'),
+    BuildingAlias(campusName: '西溪', aliases: ['西一', '西1'], fullName: '西一教学楼'),
+    BuildingAlias(campusName: '西溪', aliases: ['西二', '西2'], fullName: '西二教学楼'),
+    BuildingAlias(campusName: '西溪', aliases: ['西三', '西3'], fullName: '西三教学楼'),
+    BuildingAlias(campusName: '西溪', aliases: ['田家炳'], fullName: '田家炳书院'),
+    BuildingAlias(campusName: '西溪', aliases: ['艺术楼'], fullName: '邵逸夫艺术楼'),
+    BuildingAlias(campusName: '西溪', aliases: ['图书馆'], fullName: '西溪图书馆'),
+    BuildingAlias(campusName: '西溪', aliases: ['体育馆'], fullName: '西溪体育馆'),
 
-    // TODO: 华家池
+    // 华家池校区
+    BuildingAlias(campusName: '华家池', aliases: ['中心南楼'], fullName: '华家池中心南楼'),
+    BuildingAlias(campusName: '华家池', aliases: ['中心北楼'], fullName: '华家池中心北楼'),
+    BuildingAlias(campusName: '华家池', aliases: ['东大楼'], fullName: '华家池东大楼'),
+    BuildingAlias(campusName: '华家池', aliases: ['西大楼'], fullName: '华家池西大楼'),
+    BuildingAlias(campusName: '华家池', aliases: ['教学楼'], fullName: '华家池教学楼'),
+    BuildingAlias(campusName: '华家池', aliases: ['图书馆'], fullName: '华家池图书馆'),
+    BuildingAlias(campusName: '华家池', aliases: ['体育馆'], fullName: '华家池体育馆'),
 
-    // TODO: 之江
+    // 之江校区
+    BuildingAlias(campusName: '之江', aliases: ['主楼', '慎思堂'], fullName: '慎思堂'),
+    BuildingAlias(campusName: '之江', aliases: ['钟楼'], fullName: '之江钟楼'),
+    BuildingAlias(campusName: '之江', aliases: ['曾宪梓楼'], fullName: '曾宪梓楼'),
+    BuildingAlias(campusName: '之江', aliases: ['1号楼'], fullName: '之江1号楼'),
+    BuildingAlias(campusName: '之江', aliases: ['2号楼'], fullName: '之江2号楼'),
+    BuildingAlias(campusName: '之江', aliases: ['3号楼'], fullName: '之江3号楼'),
+    BuildingAlias(campusName: '之江', aliases: ['4号楼'], fullName: '之江4号楼'),
+    BuildingAlias(campusName: '之江', aliases: ['5号楼'], fullName: '之江5号楼'),
+    BuildingAlias(campusName: '之江', aliases: ['6号楼'], fullName: '之江6号楼'),
+    BuildingAlias(campusName: '之江', aliases: ['7号楼'], fullName: '之江7号楼'),
+    BuildingAlias(campusName: '之江', aliases: ['小礼堂'], fullName: '之江小礼堂'),
+    BuildingAlias(campusName: '之江', aliases: ['图书馆'], fullName: '之江图书馆'),
 
-    // TODO: 海宁
+    // 海宁国际校区
+    BuildingAlias(campusName: '海宁', aliases: ['教学楼A', 'A楼', '1号教学楼'], fullName: '国际校区教学楼A'),
+    BuildingAlias(campusName: '海宁', aliases: ['教学楼B', 'B楼', '2号教学楼'], fullName: '国际校区教学楼B'),
+    BuildingAlias(campusName: '海宁', aliases: ['教学楼C', 'C楼', '3号教学楼'], fullName: '国际校区教学楼C'),
+    BuildingAlias(campusName: '海宁', aliases: ['教学楼D', 'D楼', '4号教学楼'], fullName: '国际校区教学楼D'),
+    BuildingAlias(campusName: '海宁', aliases: ['学术大讲堂'], fullName: '国际校区学术大讲堂'),
+    BuildingAlias(campusName: '海宁', aliases: ['图书信息中心', '图书馆'], fullName: '国际校区图书信息中心'),
+    BuildingAlias(campusName: '海宁', aliases: ['文理楼'], fullName: '国际校区文理楼'),
+    BuildingAlias(campusName: '海宁', aliases: ['工科楼'], fullName: '国际校区工科楼'),
+    BuildingAlias(campusName: '海宁', aliases: ['体育馆'], fullName: '国际校区体育馆'),
+    BuildingAlias(campusName: '国际校区', aliases: ['教学楼A', 'A楼', '1号教学楼'], fullName: '国际校区教学楼A'),
+    BuildingAlias(campusName: '国际校区', aliases: ['教学楼B', 'B楼', '2号教学楼'], fullName: '国际校区教学楼B'),
+    BuildingAlias(campusName: '国际校区', aliases: ['教学楼C', 'C楼', '3号教学楼'], fullName: '国际校区教学楼C'),
+    BuildingAlias(campusName: '国际校区', aliases: ['教学楼D', 'D楼', '4号教学楼'], fullName: '国际校区教学楼D'),
+    BuildingAlias(campusName: '国际校区', aliases: ['学术大讲堂'], fullName: '国际校区学术大讲堂'),
+    BuildingAlias(campusName: '国际校区', aliases: ['图书信息中心', '图书馆'], fullName: '国际校区图书信息中心'),
+    BuildingAlias(campusName: '国际校区', aliases: ['文理楼'], fullName: '国际校区文理楼'),
+    BuildingAlias(campusName: '国际校区', aliases: ['工科楼'], fullName: '国际校区工科楼'),
+    BuildingAlias(campusName: '国际校区', aliases: ['体育馆'], fullName: '国际校区体育馆'),
   ];
 
   static String mapForCalendar(String? rawLocation) {

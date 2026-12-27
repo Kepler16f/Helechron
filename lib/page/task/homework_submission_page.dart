@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/cupertino.dart';
@@ -7,7 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show SelectableText;
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
-import 'package:hive/hive.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import 'package:celechron/design/app_notification.dart';
@@ -22,11 +20,13 @@ import 'package:celechron/model/scholar.dart';
 import 'package:celechron/model/task.dart';
 import 'package:celechron/model/todo.dart';
 import 'package:celechron/page/flow/flow_controller.dart';
+import 'package:celechron/page/task/homework_submission_widgets.dart';
 import 'package:celechron/page/task/task_controller.dart';
 import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/services/ohos_native_service.dart';
+import 'package:celechron/services/shared_homework_service.dart';
+import 'package:celechron/services/storage_cache_service.dart';
 import 'package:celechron/services/todo_task_sync.dart';
-import 'package:celechron/utils/json_utils.dart';
 import 'package:celechron/utils/platform_features.dart';
 
 /// 内置学在浙大作业详情、附件浏览、文件提交与撤回管理页面。
@@ -169,9 +169,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
           shareCachePath: rec?.shareCachePath,
           subject: savedName,
           onPrepareShareFile: () async {
-            final client = HttpClient();
-            applyZjuNetworkDefense(client);
-            try {
+            return withZjuHttpClient((client) async {
               final tempDir = Directory.systemTemp;
               final result =
                   await FileDownloadShareHelper.downloadCoursewareAndPrepareShare(
@@ -189,15 +187,14 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
                     recordKey: _attachmentRecordKey(attKey),
                   );
               return result.shareFile;
-            } finally {
-              client.close(force: true);
-            }
+            });
           },
         );
         return;
       }
     }
 
+    if (!mounted) return;
     final target = await FileDownloadShareHelper.chooseSaveTarget(
       context,
       defaultFileName: _downloadedAttachmentNames[attKey] ?? name,
@@ -211,8 +208,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
       _downloadingAttachments.add(attKey);
     });
 
-    final client = HttpClient();
-    applyZjuNetworkDefense(client);
+    final client = createZjuHttpClient();
     try {
       final result =
           await FileDownloadShareHelper.downloadCoursewareAndPrepareShare(
@@ -353,15 +349,40 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
     }
   }
 
+  void _handleIncomingReentryAttachments(List<Map<String, dynamic>> incoming) {
+    if (!mounted || incoming.isEmpty) return;
+    setState(() {
+      _mergeIncomingAttachments(incoming);
+    });
+    if (!_isLoading && !_isSubmitting && _selectedAttachments.isNotEmpty) {
+      _hasTriggeredAutoPrompt = false;
+      _maybeTriggerAutoPromptSubmit();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     _initParameters();
+    final aid = _resolvedActivityId;
+    if (aid != null && aid.isNotEmpty) {
+      SharedHomeworkService.instance.registerActivePage(
+        aid,
+        _handleIncomingReentryAttachments,
+      );
+    }
     _loadData();
   }
 
   @override
   void dispose() {
+    final aid = _resolvedActivityId;
+    if (aid != null && aid.isNotEmpty) {
+      SharedHomeworkService.instance.unregisterActivePage(
+        aid,
+        _handleIncomingReentryAttachments,
+      );
+    }
     _commentController.dispose();
     super.dispose();
   }
@@ -409,33 +430,13 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
       }
     }
 
-    // 若依然未能解析出 courseId，尝试从持久化缓存的 courses_todo 匹配
+    // 若依然未能解析出 courseId，尝试从带内存缓存的 courses_todo 匹配
     if ((_resolvedCourseId == null || _resolvedCourseId!.isEmpty) &&
         _resolvedActivityId != null) {
-      try {
-        if (Hive.isBoxOpen('dbOriginalWebPage')) {
-          final box = Hive.box('dbOriginalWebPage');
-          final cached = box.get('courses_todo');
-          if (cached is String && cached.isNotEmpty) {
-            final decoded = jsonDecode(cached);
-            final list = asDynamicList(
-              decoded is Map ? decoded['todo_list'] : null,
-            );
-            if (list != null) {
-              for (final item in list) {
-                final m = asStringMap(item);
-                if (m != null && m['id']?.toString() == _resolvedActivityId) {
-                  final cid = m['course_id']?.toString();
-                  if (cid != null && cid.isNotEmpty) {
-                    _resolvedCourseId = cid;
-                    break;
-                  }
-                }
-              }
-            }
-          }
-        }
-      } catch (_) {}
+      final cid = CoursesTodoCache.lookupCourseId(_resolvedActivityId!);
+      if (cid != null && cid.isNotEmpty) {
+        _resolvedCourseId = cid;
+      }
     }
 
     // 标题、课程名、截止时间
@@ -496,10 +497,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
       return;
     }
 
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
-    applyZjuNetworkDefense(
-      client,
+    final client = createZjuHttpClient(
       connectionTimeout: const Duration(seconds: 10),
     );
 
@@ -769,10 +767,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
   Future<bool> _performRetractForResubmit() async {
     setState(() => _isSubmitting = true);
     final subId = _latestSubmission?['id']?.toString() ?? '';
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15);
-    applyZjuNetworkDefense(
-      client,
+    final client = createZjuHttpClient(
       connectionTimeout: const Duration(seconds: 15),
     );
     try {
@@ -920,10 +915,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
       _submittingStatusText = hasAttachments ? '准备上传附件...' : '正在向学在浙大提交作业...';
     });
 
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 40);
-    applyZjuNetworkDefense(
-      client,
+    final client = createZjuHttpClient(
       connectionTimeout: const Duration(seconds: 40),
     );
 
@@ -1044,6 +1036,10 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
       client.close(force: true);
 
       if (success) {
+        final submittedPaths = <String>[
+          for (final item in _selectedAttachments)
+            if (item['path'] != null) item['path'].toString(),
+        ];
         setState(() {
           _submitProgress = 1.0;
           _submittingStatusText = '提交成功';
@@ -1057,6 +1053,9 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
             _selectedAttachments.clear();
             _commentController.clear();
           });
+        }
+        for (final path in submittedPaths) {
+          unawaited(StorageCacheService.instance.deleteStagingFileIfManaged(path));
         }
 
         _syncTaskStatusLocally(true, null);
@@ -1126,10 +1125,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
     setState(() => _isSubmitting = true);
 
     final subId = _latestSubmission?['id']?.toString() ?? '';
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15);
-    applyZjuNetworkDefense(
-      client,
+    final client = createZjuHttpClient(
       connectionTimeout: const Duration(seconds: 15),
     );
 
@@ -1242,10 +1238,12 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
     return text.trim();
   }
 
-  static List<_DescriptionSegment> _parseDescriptionSegments(String rawHtml) {
+  static List<HomeworkDescriptionSegment> _parseDescriptionSegments(
+    String rawHtml,
+  ) {
     if (rawHtml.trim().isEmpty) return [];
 
-    final segments = <_DescriptionSegment>[];
+    final segments = <HomeworkDescriptionSegment>[];
     final imgRegex = RegExp(r'<img\b([^>]*)>', caseSensitive: false);
     final srcRegex = RegExp(
       r'''src\s*=\s*["']([^"']+)["']''',
@@ -1267,7 +1265,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
           rawHtml.substring(lastIndex, match.start),
         );
         if (precedingText.isNotEmpty) {
-          segments.add(_TextDescriptionSegment(precedingText));
+          segments.add(TextDescriptionSegment(precedingText));
         }
       }
 
@@ -1284,7 +1282,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
         final alt = altMatch?.group(1)?.trim();
 
         if (src.isNotEmpty) {
-          segments.add(_ImageDescriptionSegment(src: src, alt: alt));
+          segments.add(ImageDescriptionSegment(src: src, alt: alt));
         }
       }
 
@@ -1294,7 +1292,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
     if (lastIndex < rawHtml.length) {
       final tailText = _cleanHtmlText(rawHtml.substring(lastIndex));
       if (tailText.isNotEmpty) {
-        segments.add(_TextDescriptionSegment(tailText));
+        segments.add(TextDescriptionSegment(tailText));
       }
     }
 
@@ -1823,7 +1821,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
     return AelSectionCard(
       title: '作业要求与说明',
       icon: AelIcons.file,
-      trailing: segments.any((s) => s is _ImageDescriptionSegment)
+      trailing: segments.any((s) => s is ImageDescriptionSegment)
           ? const AelChip(label: '含图', tone: AelChipTone.primary)
           : null,
       child: Column(
@@ -1834,7 +1832,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
               final idx = entry.key;
               final seg = entry.value;
               final isLast = idx == segments.length - 1;
-              if (seg is _TextDescriptionSegment) {
+              if (seg is TextDescriptionSegment) {
                 return Padding(
                   padding: EdgeInsets.only(bottom: isLast ? 0 : 8.0),
                   child: SelectableText(
@@ -1846,10 +1844,10 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
                     ),
                   ),
                 );
-              } else if (seg is _ImageDescriptionSegment) {
+              } else if (seg is ImageDescriptionSegment) {
                 return Padding(
                   padding: EdgeInsets.only(bottom: isLast ? 0 : 8.0),
-                  child: _CoursesNetworkImage(url: seg.src, alt: seg.alt),
+                  child: CoursesNetworkImage(url: seg.src, alt: seg.alt),
                 );
               }
               return const SizedBox.shrink();
@@ -2002,7 +2000,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
                               onTap: () {
                                 Navigator.of(context).push(
                                   AelPageRoute(
-                                    builder: (ctx) => _CoursesImageViewerPage(
+                                    builder: (ctx) => CoursesImageViewerPage(
                                       imageUrl: fullUrl,
                                       title: name,
                                     ),
@@ -2460,7 +2458,7 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
                   ),
                 ),
                 ClipRect(
-                  clipper: _HorizontalFractionClipper(progress),
+                  clipper: HorizontalFractionClipper(progress),
                   child: Container(
                     decoration: BoxDecoration(
                       color: isCompletedStage ? colors.success : colors.primary,
@@ -2474,521 +2472,6 @@ class _HomeworkSubmissionPageState extends State<HomeworkSubmissionPage> {
           ),
         );
       },
-    );
-  }
-}
-
-class _HorizontalFractionClipper extends CustomClipper<Rect> {
-  final double fraction;
-
-  _HorizontalFractionClipper(this.fraction);
-
-  @override
-  Rect getClip(Size size) {
-    final width = (size.width * fraction.clamp(0.0, 1.0));
-    return Rect.fromLTWH(0, 0, width, size.height);
-  }
-
-  @override
-  bool shouldReclip(covariant _HorizontalFractionClipper oldClipper) {
-    return oldClipper.fraction != fraction;
-  }
-}
-
-abstract class _DescriptionSegment {}
-
-class _TextDescriptionSegment extends _DescriptionSegment {
-  final String text;
-  _TextDescriptionSegment(this.text);
-}
-
-class _ImageDescriptionSegment extends _DescriptionSegment {
-  final String src;
-  final String? alt;
-  _ImageDescriptionSegment({required this.src, this.alt});
-}
-
-/// 支持 TronClass 会话鉴权、防重定向拦截与内存缓存的图片组件
-class _CoursesNetworkImage extends StatefulWidget {
-  final String url;
-  final String? alt;
-
-  const _CoursesNetworkImage({required this.url, this.alt});
-
-  static final Map<String, Uint8List> _imageCache = <String, Uint8List>{};
-
-  @override
-  State<_CoursesNetworkImage> createState() => _CoursesNetworkImageState();
-}
-
-class _CoursesNetworkImageState extends State<_CoursesNetworkImage> {
-  Uint8List? _bytes;
-  bool _isLoading = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadImage();
-  }
-
-  @override
-  void didUpdateWidget(covariant _CoursesNetworkImage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
-      _loadImage();
-    }
-  }
-
-  Future<void> _loadImage() async {
-    final rawUrl = widget.url.trim();
-    if (rawUrl.isEmpty) {
-      setState(() => _error = '图片地址为空');
-      return;
-    }
-
-    // Base64 data URL 处理
-    if (rawUrl.startsWith('data:image')) {
-      final comma = rawUrl.indexOf(',');
-      if (comma != -1) {
-        try {
-          final data = base64Decode(rawUrl.substring(comma + 1));
-          setState(() {
-            _bytes = data;
-            _isLoading = false;
-            _error = null;
-          });
-          return;
-        } catch (_) {
-          setState(() => _error = 'Base64 图片解析失败');
-          return;
-        }
-      }
-    }
-
-    // 内存缓存检查
-    if (_CoursesNetworkImage._imageCache.containsKey(rawUrl)) {
-      setState(() {
-        _bytes = _CoursesNetworkImage._imageCache[rawUrl];
-        _isLoading = false;
-        _error = null;
-      });
-      return;
-    }
-
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
-
-    final fullUrl = rawUrl.startsWith('http')
-        ? rawUrl
-        : 'https://courses.zju.edu.cn${rawUrl.startsWith('/') ? '' : '/'}$rawUrl';
-
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
-    applyZjuNetworkDefense(
-      client,
-      connectionTimeout: const Duration(seconds: 10),
-    );
-
-    try {
-      var currentUri = Uri.parse(fullUrl);
-      var session = Courses.cachedSession;
-      if (session == null &&
-          (currentUri.host.isEmpty || currentUri.host.endsWith('zju.edu.cn'))) {
-        session = await Courses.ensureSession(client);
-      }
-
-      int redirects = 0;
-      HttpClientResponse? response;
-      while (redirects < 5) {
-        final req = await client
-            .getUrl(currentUri)
-            .timeout(const Duration(seconds: 12));
-        req.followRedirects = false;
-        if (session != null &&
-            (currentUri.host == 'courses.zju.edu.cn' ||
-                currentUri.host.endsWith('.zju.edu.cn'))) {
-          req.cookies.add(session);
-        }
-        response = await req.close().timeout(const Duration(seconds: 12));
-        if (response.isRedirect) {
-          final loc = response.headers.value(HttpHeaders.locationHeader);
-          if (loc != null && loc.isNotEmpty) {
-            currentUri = currentUri.resolve(loc);
-            redirects++;
-            continue;
-          }
-        }
-        break;
-      }
-
-      if (response != null && response.statusCode == HttpStatus.ok) {
-        final data = await consolidateHttpClientResponseBytes(response);
-        if (mounted) {
-          _CoursesNetworkImage._imageCache[rawUrl] = data;
-          setState(() {
-            _bytes = data;
-            _isLoading = false;
-            _error = null;
-          });
-        }
-      } else {
-        if (mounted) {
-          setState(() {
-            _isLoading = false;
-            _error = '图片加载失败 (HTTP ${response?.statusCode ?? 0})';
-          });
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _error = '网络错误: $e';
-        });
-      }
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  void _openViewer() {
-    if (_bytes == null && (_error != null || _isLoading)) return;
-    Navigator.of(context).push(
-      AelPageRoute(
-        builder: (ctx) => _CoursesImageViewerPage(
-          imageBytes: _bytes,
-          imageUrl: widget.url,
-          title: widget.alt?.isNotEmpty == true ? widget.alt! : '作业说明插图',
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AelTheme.colorsOf(context);
-    if (_isLoading) {
-      return Container(
-        height: 120,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: colors.tonalTileBg,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const CupertinoActivityIndicator(radius: 12),
-            const SizedBox(height: 8),
-            Text(
-              '正在加载说明插图...',
-              style: TextStyle(fontSize: 12, color: colors.textSecondary),
-            ),
-          ],
-        ),
-      );
-    }
-
-    if (_error != null || _bytes == null) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: colors.tonalTileBg,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Row(
-          children: [
-            Icon(AelIcons.image, size: 20, color: colors.warning),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                widget.alt?.isNotEmpty == true
-                    ? '${widget.alt} (图片加载失败)'
-                    : (_error ?? '图片无法加载'),
-                style: TextStyle(fontSize: 12, color: colors.textSecondary),
-              ),
-            ),
-            AelChip(label: '重试', tone: AelChipTone.primary, onTap: _loadImage),
-          ],
-        ),
-      );
-    }
-
-    return GestureDetector(
-      onTap: _openViewer,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: Stack(
-          alignment: Alignment.bottomRight,
-          children: [
-            Container(
-              constraints: const BoxConstraints(maxHeight: 320),
-              width: double.infinity,
-              color: colors.tonalTileBg,
-              child: Image.memory(_bytes!, fit: BoxFit.contain),
-            ),
-            Container(
-              margin: const EdgeInsets.all(6),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: AelSemanticPalette.pureBlack.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    AelIcons.search,
-                    color: AelSemanticPalette.pureWhite,
-                    size: 12,
-                  ),
-                  SizedBox(width: 3),
-                  Text(
-                    '点击放大',
-                    style: TextStyle(
-                      color: AelSemanticPalette.pureWhite,
-                      fontSize: 10,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 图片全屏查看器，支持多指手势缩放与拖拽查看
-class _CoursesImageViewerPage extends StatefulWidget {
-  final Uint8List? imageBytes;
-  final String? imageUrl;
-  final String title;
-
-  const _CoursesImageViewerPage({
-    this.imageBytes,
-    this.imageUrl,
-    required this.title,
-  });
-
-  @override
-  State<_CoursesImageViewerPage> createState() =>
-      _CoursesImageViewerPageState();
-}
-
-class _CoursesImageViewerPageState extends State<_CoursesImageViewerPage> {
-  Uint8List? _bytes;
-  bool _isLoading = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _bytes = widget.imageBytes;
-    if (_bytes == null &&
-        widget.imageUrl != null &&
-        widget.imageUrl!.isNotEmpty) {
-      _fetchImage();
-    }
-  }
-
-  Future<void> _fetchImage() async {
-    final rawUrl = widget.imageUrl!.trim();
-    if (_CoursesNetworkImage._imageCache.containsKey(rawUrl)) {
-      setState(() => _bytes = _CoursesNetworkImage._imageCache[rawUrl]);
-      return;
-    }
-    setState(() {
-      _isLoading = true;
-      _error = null;
-    });
-
-    final fullUrl = rawUrl.startsWith('http')
-        ? rawUrl
-        : 'https://courses.zju.edu.cn${rawUrl.startsWith('/') ? '' : '/'}$rawUrl';
-
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 12);
-    applyZjuNetworkDefense(
-      client,
-      connectionTimeout: const Duration(seconds: 12),
-    );
-
-    try {
-      var currentUri = Uri.parse(fullUrl);
-      var session = Courses.cachedSession;
-      if (session == null &&
-          (currentUri.host.isEmpty || currentUri.host.endsWith('zju.edu.cn'))) {
-        session = await Courses.ensureSession(client);
-      }
-
-      int redirects = 0;
-      HttpClientResponse? response;
-      while (redirects < 5) {
-        final req = await client
-            .getUrl(currentUri)
-            .timeout(const Duration(seconds: 12));
-        req.followRedirects = false;
-        if (session != null &&
-            (currentUri.host == 'courses.zju.edu.cn' ||
-                currentUri.host.endsWith('.zju.edu.cn'))) {
-          req.cookies.add(session);
-        }
-        response = await req.close().timeout(const Duration(seconds: 12));
-        if (response.isRedirect) {
-          final loc = response.headers.value(HttpHeaders.locationHeader);
-          if (loc != null && loc.isNotEmpty) {
-            currentUri = currentUri.resolve(loc);
-            redirects++;
-            continue;
-          }
-        }
-        break;
-      }
-
-      if (response != null && response.statusCode == HttpStatus.ok) {
-        final data = await consolidateHttpClientResponseBytes(response);
-        if (mounted) {
-          _CoursesNetworkImage._imageCache[rawUrl] = data;
-          setState(() {
-            _bytes = data;
-            _isLoading = false;
-          });
-        }
-      } else {
-        if (mounted) {
-          setState(() {
-            _isLoading = false;
-            _error = '图片加载失败 (HTTP ${response?.statusCode ?? 0})';
-          });
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _error = '$e';
-        });
-      }
-    } finally {
-      client.close(force: true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final fullUrl = widget.imageUrl != null && widget.imageUrl!.isNotEmpty
-        ? (widget.imageUrl!.startsWith('http')
-              ? widget.imageUrl!
-              : 'https://courses.zju.edu.cn${widget.imageUrl!.startsWith('/') ? '' : '/'}${widget.imageUrl!}')
-        : null;
-
-    final colors = AelTheme.colorsOf(context);
-    return CupertinoPageScaffold(
-      backgroundColor: AelSemanticPalette.pureBlack,
-      navigationBar: CupertinoNavigationBar(
-        transitionBetweenRoutes: false,
-        automaticBackgroundVisibility: false,
-        backgroundColor: AelSemanticPalette.pureBlack,
-        middle: Text(
-          widget.title,
-          style: const TextStyle(
-            color: AelSemanticPalette.pureWhite,
-            fontSize: 16,
-          ),
-          overflow: TextOverflow.ellipsis,
-        ),
-        leading: Center(
-          widthFactor: 1,
-          child: AelCircleIconButton(
-            icon: AelIcons.close,
-            size: 32,
-            iconSize: 16,
-            backgroundColor: AelSemanticPalette.pureWhite.withValues(
-              alpha: 0.16,
-            ),
-            iconColor: AelSemanticPalette.pureWhite,
-            elevated: false,
-            tooltip: '关闭',
-            onPressed: () => Navigator.of(context).pop(),
-          ),
-        ),
-        trailing: fullUrl != null
-            ? Center(
-                widthFactor: 1,
-                child: AelCircleIconButton(
-                  icon: AelIcons.compass,
-                  size: 32,
-                  iconSize: 16,
-                  backgroundColor: AelSemanticPalette.pureWhite.withValues(
-                    alpha: 0.16,
-                  ),
-                  iconColor: AelSemanticPalette.pureWhite,
-                  elevated: false,
-                  tooltip: '外部浏览器打开',
-                  onPressed: () => launchUrlString(
-                    fullUrl,
-                    mode: LaunchMode.externalApplication,
-                  ),
-                ),
-              )
-            : null,
-      ),
-      child: SafeArea(
-        child: Center(
-          child: _isLoading
-              ? const Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CupertinoActivityIndicator(
-                      radius: 14,
-                      color: AelSemanticPalette.pureWhite,
-                    ),
-                    SizedBox(height: 12),
-                    Text(
-                      '正在加载完整图片...',
-                      style: TextStyle(
-                        color: AelSemanticPalette.pureWhite,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                )
-              : _error != null
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(AelIcons.warning, color: colors.warning, size: 36),
-                    const SizedBox(height: 10),
-                    Text(
-                      _error!,
-                      style: const TextStyle(
-                        color: AelSemanticPalette.pureWhite,
-                        fontSize: 13,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    AelButton(label: '重试', onPressed: _fetchImage),
-                  ],
-                )
-              : _bytes != null && _bytes!.isNotEmpty
-              ? InteractiveViewer(
-                  minScale: 0.5,
-                  maxScale: 6.0,
-                  child: Center(
-                    child: Image.memory(_bytes!, fit: BoxFit.contain),
-                  ),
-                )
-              : const Text(
-                  '暂无图片数据',
-                  style: TextStyle(color: AelSemanticPalette.pureWhite),
-                ),
-        ),
-      ),
     );
   }
 }

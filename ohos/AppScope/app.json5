@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "top.celechron.helechron",
     "vendor": "Helechron",
-    "versionCode": 144,
-    "versionName": "0.2.3_dev2",
+    "versionCode": 145,
+    "versionName": "0.2.3_dev3",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
   }

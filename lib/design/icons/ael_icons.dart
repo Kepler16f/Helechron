@@ -65,6 +65,12 @@ final class AelIcons {
   static const IconData fullscreenExit = LucideIcons.minimize;
   static const IconData homework = LucideIcons.filePenLine;
   static const IconData video = LucideIcons.play;
+  static const IconData play = LucideIcons.play;
+  static const IconData pause = LucideIcons.pause;
+  static const IconData volumeOn = LucideIcons.volume2;
+  static const IconData volumeOff = LucideIcons.volumeX;
+  static const IconData windowFullscreen = LucideIcons.scan;
+  static const IconData storage = LucideIcons.hardDrive;
   static const IconData qrCode = LucideIcons.qrCode;
   static const IconData wallet = LucideIcons.wallet;
   static const IconData wifi = LucideIcons.wifi;

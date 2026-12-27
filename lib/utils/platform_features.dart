@@ -1,6 +1,13 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
+enum DebugPlatformOverride { windows, macos, linux, android, ios, ohos }
+
 final class PlatformFeatures {
+  @visibleForTesting
+  static DebugPlatformOverride? debugOverride;
+
   static bool get hasBackgroundRefresh {
     return isOhos || isAndroid || isIOS || isDesktop;
   }
@@ -34,14 +41,20 @@ final class PlatformFeatures {
   }
 
   static bool get isWindows {
+    final override = debugOverride;
+    if (override != null) return override == DebugPlatformOverride.windows;
     return Platform.isWindows;
   }
 
   static bool get isMacOS {
+    final override = debugOverride;
+    if (override != null) return override == DebugPlatformOverride.macos;
     return Platform.isMacOS;
   }
 
   static bool get isLinux {
+    final override = debugOverride;
+    if (override != null) return override == DebugPlatformOverride.linux;
     return Platform.isLinux;
   }
 
@@ -50,14 +63,20 @@ final class PlatformFeatures {
   }
 
   static bool get isOhos {
+    final override = debugOverride;
+    if (override != null) return override == DebugPlatformOverride.ohos;
     return Platform.operatingSystem == 'ohos';
   }
 
   static bool get isAndroid {
+    final override = debugOverride;
+    if (override != null) return override == DebugPlatformOverride.android;
     return Platform.isAndroid;
   }
 
   static bool get isIOS {
+    final override = debugOverride;
+    if (override != null) return override == DebugPlatformOverride.ios;
     return Platform.isIOS;
   }
 

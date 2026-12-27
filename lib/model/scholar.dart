@@ -283,7 +283,7 @@ class Scholar {
         } catch (e) {
           // 状态上报失败不影响刷新本身
           // ignore: avoid_print
-          print('fetch status error: $e');
+          debugPrint('fetch status error: $e');
         }
       }
 
@@ -321,7 +321,7 @@ class Scholar {
                           } catch (e) {
                             // 中间态合并失败不影响整体刷新，最终合并会兜底
                             // ignore: avoid_print
-                            print('partial refresh error: $e');
+                            debugPrint('partial refresh error: $e');
                           }
                         }
                         emitStatuses(partial.item2);

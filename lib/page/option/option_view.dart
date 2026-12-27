@@ -24,6 +24,7 @@ import 'ecard_bill_page.dart';
 import 'login_page.dart';
 import 'network_proxy_page.dart';
 import 'option_controller.dart';
+import 'storage_cache_page.dart';
 
 class OptionPage extends StatefulWidget {
   const OptionPage({super.key});
@@ -768,6 +769,14 @@ class _OptionPageState extends State<OptionPage> {
               onTap: () => _showDownloadPathPicker(context),
             );
           }),
+          const SizedBox(height: 6),
+          AelListRow(
+            title: '存储与缓存管理',
+            subtitle: '查看并清理作业暂存、分享副本与图文缓存',
+            icon: AelIcons.storage,
+            onTap: () =>
+                _openSubPage(context, isWide, (_) => const StorageCachePage()),
+          ),
         ],
       ),
     );

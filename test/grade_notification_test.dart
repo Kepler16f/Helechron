@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -7,6 +8,7 @@ import 'package:celechron/model/grade.dart';
 import 'package:celechron/model/scholar.dart';
 import 'package:celechron/services/diagnostic_log_service.dart';
 import 'package:celechron/services/ohos_native_service.dart';
+import 'package:celechron/services/refresh_coordinator.dart';
 import 'package:celechron/services/secure_storage_service.dart';
 import 'package:celechron/worker/background_app_refresh.dart';
 
@@ -71,7 +73,13 @@ void main() {
     return true;
   }
 
-  setUp(() {
+  late Directory tempLeaseDir;
+
+  setUp(() async {
+    tempLeaseDir = await Directory.systemTemp.createTemp('helechron_lease_');
+    RefreshCoordinator.debugStoreOverride = RefreshCoordinationStore(
+      directory: tempLeaseDir,
+    );
     sentNotifications = [];
     FlutterSecureStorage.setMockInitialValues({
       'username': '3230100001',
@@ -82,6 +90,13 @@ void main() {
       'gpa': '4.5',
       'gradedCourseCount': '1',
     });
+  });
+
+  tearDown(() async {
+    RefreshCoordinator.debugStoreOverride = null;
+    if (await tempLeaseDir.exists()) {
+      await tempLeaseDir.delete(recursive: true);
+    }
   });
 
   test('missing credentials skips background refresh with zero notifications', () async {
@@ -157,7 +172,9 @@ void main() {
         scholarBuilder: () => _FakeScholar(
           refreshBehavior: (self) async {
             self.isLogan = true;
-            self.lastUpdateTimeGrade = DateTime.now();
+            self.lastUpdateTimeGrade = DateTime.now().add(
+              const Duration(seconds: 1),
+            );
             return [null, null, null, null, null, null, null];
           },
         ),
@@ -201,7 +218,9 @@ void main() {
               'MATH101': [g1],
               'CS102': [gPending],
             };
-            self.lastUpdateTimeGrade = DateTime.now();
+            self.lastUpdateTimeGrade = DateTime.now().add(
+              const Duration(seconds: 1),
+            );
             return [null, null, null, null, null, null, null];
           },
         ),
@@ -221,7 +240,9 @@ void main() {
               'MATH101': [g1],
               'CS102': [gPending],
             };
-            self.lastUpdateTimeGrade = DateTime.now();
+            self.lastUpdateTimeGrade = DateTime.now().add(
+              const Duration(seconds: 1),
+            );
             return [null, null, null, null, null, null, null];
           },
         ),
@@ -247,7 +268,9 @@ void main() {
               'MATH101': [g1],
               'CS102': [gReleased],
             };
-            self.lastUpdateTimeGrade = DateTime.now();
+            self.lastUpdateTimeGrade = DateTime.now().add(
+              const Duration(seconds: 1),
+            );
             return [null, null, null, null, null, null, null];
           },
         ),
@@ -288,7 +311,9 @@ void main() {
               'MATH102': [g2],
               'ENG101': [g3],
             };
-            self.lastUpdateTimeGrade = DateTime.now();
+            self.lastUpdateTimeGrade = DateTime.now().add(
+              const Duration(seconds: 1),
+            );
             return [null, null, null, null, null, null, null];
           },
         ),
@@ -312,7 +337,9 @@ void main() {
               'MATH101': [g1],
               'MATH102': [g2],
             };
-            self.lastUpdateTimeGrade = DateTime.now();
+            self.lastUpdateTimeGrade = DateTime.now().add(
+              const Duration(seconds: 1),
+            );
             return [null, null, null, null, null, null, null];
           },
         ),

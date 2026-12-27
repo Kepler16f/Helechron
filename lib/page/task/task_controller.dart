@@ -1,6 +1,5 @@
 import 'dart:async';
-import 'dart:io';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
 import 'package:celechron/database/database_helper.dart';
@@ -12,12 +11,13 @@ import 'package:celechron/model/task.dart';
 import 'package:celechron/services/ohos_native_service.dart';
 import 'package:celechron/services/todo_task_sync.dart';
 
-class TaskController extends GetxController {
+class TaskController extends GetxController with WidgetsBindingObserver {
   final taskList = Get.find<RxList<Task>>(tag: 'taskList');
   final taskListLastUpdate = Get.find<Rx<DateTime>>(tag: 'taskListLastUpdate');
   final _db = Get.find<DatabaseHelper>(tag: 'db');
   Timer? _timer;
   DateTime? _lastDdlReminderCheck;
+  bool _isForeground = true;
 
   final lastChangeIsHomeworkOnly = false.obs;
   final isRefreshingHomework = false.obs;
@@ -47,19 +47,73 @@ class TaskController extends GetxController {
 
   @override
   void onInit() {
+    super.onInit();
+    WidgetsBinding.instance.addObserver(this);
     updateDeadlineList();
     _checkDdlReminders();
-    _timer = Timer.periodic(const Duration(seconds: 1), (Timer t) {
-      updateDeadlineList();
-      _checkDdlReminders();
-    });
-    super.onInit();
+    _scheduleNextTick();
   }
 
   @override
   void onClose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
+    _timer = null;
     super.onClose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _isForeground = true;
+      updateDeadlineList();
+      _checkDdlReminders();
+      _scheduleNextTick();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _isForeground = false;
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+
+  /// 按最近即将到期任务动态调度下一次刷新（1s ~ 30s），避免无到期任务时每秒空转。
+  void _scheduleNextTick() {
+    _timer?.cancel();
+    _timer = null;
+    if (!_isForeground) return;
+
+    final now = DateTime.now();
+    var delay = const Duration(seconds: 30);
+    for (final task in taskList) {
+      final isActive =
+          (task.type == TaskType.deadline ||
+              task.type == TaskType.homework ||
+              task.type == TaskType.fixed) &&
+          task.status != TaskStatus.completed &&
+          task.status != TaskStatus.deleted &&
+          task.status != TaskStatus.outdated;
+      if (!isActive) continue;
+      final remaining = task.endTime.difference(now);
+      if (remaining <= Duration.zero) {
+        delay = const Duration(seconds: 1);
+        break;
+      }
+      if (remaining < delay) {
+        delay = remaining;
+      }
+    }
+    if (delay < const Duration(seconds: 1)) {
+      delay = const Duration(seconds: 1);
+    }
+
+    _timer = Timer(delay, () {
+      if (!_isForeground) return;
+      updateDeadlineList();
+      _checkDdlReminders();
+      _scheduleNextTick();
+    });
   }
 
   Future<void> saveDeadlineListToDb() async {
@@ -75,6 +129,7 @@ class TaskController extends GetxController {
     taskListLastUpdate.value = DateTime.now();
     // 所有改字段不改列表结构的用户操作（标记完成、暂停/继续等）都经过这里，即时落盘
     saveDeadlineListToDb();
+    _scheduleNextTick();
   }
 
   /// 刷新任务状态（过期判定、固定日程滚动等）。返回是否有数据变化。
@@ -292,13 +347,13 @@ class TaskController extends GetxController {
       // 优先通过 Courses 直接高频探测作业列表与最新提交/撤回状态
       try {
         if (Courses.cachedSession != null) {
-          final client = HttpClient()
-            ..connectionTimeout = const Duration(seconds: 8);
-          applyZjuNetworkDefense(client,
-              connectionTimeout: const Duration(seconds: 8));
-          final courses = Courses()..db = _db;
-          final result = await courses.getTodo(client);
-          client.close(force: true);
+          final result = await withZjuHttpClient(
+            (client) {
+              final courses = Courses()..db = _db;
+              return courses.getTodo(client);
+            },
+            connectionTimeout: const Duration(seconds: 8),
+          );
           if (result.item2.isNotEmpty) {
             TodoTaskSync.sync(result.item2);
             if (Get.isRegistered<Rx<Scholar>>(tag: 'scholar')) {

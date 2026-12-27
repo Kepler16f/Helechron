@@ -5,26 +5,28 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:get/get.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
-
 import 'package:celechron/database/database_helper.dart';
 import 'package:celechron/design/components/ael_components.dart';
+import 'package:celechron/design/theme/ael_theme_config.dart';
 import 'package:celechron/model/option.dart';
 import 'package:celechron/model/scholar.dart';
 import 'package:celechron/model/task.dart';
+import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/services/ics_parser.dart';
 import 'package:celechron/services/ohos_native_service.dart';
 import 'package:celechron/services/scholar_widget_sync.dart';
+import 'package:celechron/services/todo_task_sync.dart';
 import 'package:celechron/utils/json_utils.dart';
 
 /// JSON 备份导出/恢复与 iCal (.ics) 日程导入。
 ///
 /// 备份内容 = 学业数据缓存 + 任务列表 + 用户手工维护的配置
-/// （课程号映射、GPA 自选与加权比例、允许时段、工作/休息时长等）。
+/// （课程号映射、GPA 自选与加权比例、允许时段、工作/休息时长、主题外观、
+/// 提醒开关、下载路径与作业提交状态映射等）。
 /// 账号密码只存系统安全存储、绝不写进备份文件；恢复后若目标设备没有
 /// 登录态，重新登录一次即可继续刷新。
 class BackupService {
-  static const int backupVersion = 1;
+  static const int backupVersion = 2;
   static const String _backupType = 'helechron_backup';
 
   // ==================== 备份导出 ====================
@@ -56,8 +58,23 @@ class BackupService {
         'gpaStrategy': option.gpaStrategy.value.index,
         'pushOnGradeChange': option.pushOnGradeChange.value,
         'pushOnDdlReminder': option.pushOnDdlReminder.value,
+        'pushOnExamReminder': option.pushOnExamReminder.value,
         'hideHomeGpa': option.hideHomeGpa.value,
         'asyncRefresh': option.asyncRefresh.value,
+        'brightnessMode': option.brightnessMode.value.index,
+        'themeColorSource': option.themeColorSource.value.index,
+        'themeSeedColorValue': option.themeSeedColorValue.value,
+        'themePaletteStyle': option.themePaletteStyle.value.index,
+        'themeContrastLevel': option.themeContrastLevel.value.index,
+        'calendarReminderMode': option.calendarReminderMode.value.index,
+        'calendarSyncEnabled': option.calendarSyncEnabled.value,
+        'ecardLowBalanceThreshold': option.ecardLowBalanceThreshold.value,
+        'bottomBarFloating': option.bottomBarFloating.value,
+        'bottomBarImmersiveLight': option.bottomBarImmersiveLight.value,
+        'bottomBarMaterialLevel': option.bottomBarMaterialLevel.value,
+        'downloadPath': option.downloadPath.value,
+        'autoSyncTodoToTask': TodoTaskSync.isAutoSyncEnabled(),
+        'homeworkStatusMap': TodoTaskSync.exportStatusMap(),
         'courseIdMappingList': option.courseIdMappingList
             .map((e) => e.toJson())
             .toList(),
@@ -82,8 +99,9 @@ class BackupService {
         const JsonEncoder.withIndent('  ').convert(bundle),
       );
 
-      await Share.shareXFiles(
-        [XFile(file.path)],
+      await FileDownloadShareHelper.shareFiles(
+        [file],
+        mimeTypes: const ['application/json'],
         subject: 'Helechron 备份',
         text: 'Helechron 数据备份，可在「设置 → 备份与恢复」中导入恢复。',
       );
@@ -220,6 +238,11 @@ class BackupService {
       await db.setPushOnDdlReminder(pushOnDdlReminder);
       option.pushOnDdlReminder.value = pushOnDdlReminder;
     }
+    final pushOnExamReminder = asBool(options['pushOnExamReminder']);
+    if (pushOnExamReminder != null) {
+      await db.setPushOnExamReminder(pushOnExamReminder);
+      option.pushOnExamReminder.value = pushOnExamReminder;
+    }
     final hideHomeGpa = asBool(options['hideHomeGpa']);
     if (hideHomeGpa != null) {
       await db.setHideHomeGpa(hideHomeGpa);
@@ -229,6 +252,92 @@ class BackupService {
     if (asyncRefresh != null) {
       await db.setAsyncRefresh(asyncRefresh);
       option.asyncRefresh.value = asyncRefresh;
+    }
+    final brightnessModeIdx = asInt(options['brightnessMode']);
+    if (brightnessModeIdx != null &&
+        brightnessModeIdx >= 0 &&
+        brightnessModeIdx < BrightnessMode.values.length) {
+      final mode = BrightnessMode.values[brightnessModeIdx];
+      await db.setBrightnessMode(mode);
+      option.brightnessMode.value = mode;
+    }
+    final themeColorSourceIdx = asInt(options['themeColorSource']);
+    if (themeColorSourceIdx != null &&
+        themeColorSourceIdx >= 0 &&
+        themeColorSourceIdx < ThemeColorSource.values.length) {
+      final source = ThemeColorSource.values[themeColorSourceIdx];
+      await db.setThemeColorSource(source);
+      option.themeColorSource.value = source;
+    }
+    final themeSeedVal = asInt(options['themeSeedColorValue']);
+    if (themeSeedVal != null) {
+      await db.setThemeSeedColorValue(themeSeedVal);
+      option.themeSeedColorValue.value = themeSeedVal;
+    }
+    final themePaletteIdx = asInt(options['themePaletteStyle']);
+    if (themePaletteIdx != null &&
+        themePaletteIdx >= 0 &&
+        themePaletteIdx < ThemePaletteStyle.values.length) {
+      final style = ThemePaletteStyle.values[themePaletteIdx];
+      await db.setThemePaletteStyle(style);
+      option.themePaletteStyle.value = style;
+    }
+    final themeContrastIdx = asInt(options['themeContrastLevel']);
+    if (themeContrastIdx != null &&
+        themeContrastIdx >= 0 &&
+        themeContrastIdx < ThemeContrastLevel.values.length) {
+      final level = ThemeContrastLevel.values[themeContrastIdx];
+      await db.setThemeContrastLevel(level);
+      option.themeContrastLevel.value = level;
+    }
+    final calReminderIdx = asInt(options['calendarReminderMode']);
+    if (calReminderIdx != null &&
+        calReminderIdx >= 0 &&
+        calReminderIdx < CalendarReminderMode.values.length) {
+      final mode = CalendarReminderMode.values[calReminderIdx];
+      await db.setCalendarReminderMode(mode);
+      option.calendarReminderMode.value = mode;
+    }
+    final calSync = asBool(options['calendarSyncEnabled']);
+    if (calSync != null) {
+      await db.setCalendarSyncEnabled(calSync);
+      option.calendarSyncEnabled.value = calSync;
+    }
+    final lowBalance = options['ecardLowBalanceThreshold'];
+    if (lowBalance is num) {
+      final val = lowBalance.toDouble();
+      await db.setEcardLowBalanceThreshold(val);
+      option.ecardLowBalanceThreshold.value = val;
+    }
+    final barFloating = asBool(options['bottomBarFloating']);
+    if (barFloating != null) {
+      await db.setBottomBarFloating(barFloating);
+      option.bottomBarFloating.value = barFloating;
+    }
+    final barImmersive = asBool(options['bottomBarImmersiveLight']);
+    if (barImmersive != null) {
+      await db.setBottomBarImmersiveLight(barImmersive);
+      option.bottomBarImmersiveLight.value = barImmersive;
+    }
+    final barLevel = asInt(options['bottomBarMaterialLevel']);
+    if (barLevel != null) {
+      await db.setBottomBarMaterialLevel(barLevel);
+      option.bottomBarMaterialLevel.value = barLevel;
+    }
+    final downloadPath = asString(options['downloadPath']);
+    if (downloadPath != null) {
+      await db.setDownloadPath(downloadPath);
+      option.downloadPath.value = downloadPath;
+    }
+    final autoSyncTodo = asBool(options['autoSyncTodoToTask']);
+    if (autoSyncTodo != null) {
+      await TodoTaskSync.setAutoSyncEnabled(autoSyncTodo);
+    }
+    final rawHomeworkStatus = options['homeworkStatusMap'];
+    if (rawHomeworkStatus is Map) {
+      await TodoTaskSync.importStatusMap(
+        Map<String, dynamic>.from(rawHomeworkStatus),
+      );
     }
 
     final allowTime = <DateTime, DateTime>{};

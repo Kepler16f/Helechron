@@ -895,4 +895,5 @@ android/key.properties
 android/app/*.keystore
 android/app/*.jks
 ohos/signature/
+/ohos/entry/src/main/resources/rawfile/
 __pycache__/

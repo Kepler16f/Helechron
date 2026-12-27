@@ -363,7 +363,7 @@ class GpaSimulatorPage extends StatelessWidget {
                 const SizedBox(width: 6),
                 CupertinoButton(
                   padding: EdgeInsets.zero,
-                  minSize: 28,
+                  minimumSize: const Size.square(28),
                   child: Icon(AelIcons.delete, size: 16, color: colors.error),
                   onPressed: () => _controller.removeCourse(course.id),
                 ),

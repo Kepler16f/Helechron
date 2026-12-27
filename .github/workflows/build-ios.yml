@@ -1,0 +1,50 @@
+name: Build Helechron (iOS Unsigned)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ios:
+    name: iOS IPA (unsigned)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.x"
+          channel: stable
+          cache: true
+
+      - name: Get Flutter dependencies
+        run: flutter pub get
+
+      - name: Get version
+        id: get_version
+        run: |
+          VERSION=$(grep "displayVersion =>" lib/worker/fuse.dart | sed "s/.*'\(.*\)'.*/\1/")
+          echo "version=${VERSION:-dev}" >> "$GITHUB_OUTPUT"
+
+      - name: Build iOS (no codesign)
+        run: flutter build ios --release --no-codesign
+        timeout-minutes: 60
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/dist/Payload
+          cp -R build/ios/iphoneos/Runner.app build/dist/Payload/
+          cd build/dist
+          zip -qr "Helechron_${{ steps.get_version.outputs.version }}_ios_unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: Helechron_${{ steps.get_version.outputs.version }}_ios_unsigned.ipa
+          path: build/dist/*.ipa
+          archive: false
+          retention-days: 7
+          if-no-files-found: error

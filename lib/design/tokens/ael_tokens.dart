@@ -194,3 +194,19 @@ final class AelGlassTokens {
   static const Color darkLensShadow = Color(0x36000000);
   static const Color darkHairlineDark = Color(0x22000000);
 }
+
+/// 暗色视频播放叠加层专用语义色（桌面智云课堂播放器等）。
+final class AelMediaOverlayTokens {
+  const AelMediaOverlayTokens._();
+
+  static const Color transparent = Color(0x00000000);
+  static const Color surface = Color(0xFF000000);
+  static const Color scrim = Color(0xDD000000);
+  static const Color pillBg = Color(0xB8000000);
+  static const Color fg = Color(0xFFFFFFFF);
+  static const Color fgMuted = Color(0xB3FFFFFF);
+  static const Color trackInactive = Color(0x3DFFFFFF);
+  static const Color controlBg = Color(0x24FFFFFF);
+  static const Color controlBorder = Color(0x29FFFFFF);
+  static const Color warningIcon = Color(0xFFFFC107);
+}

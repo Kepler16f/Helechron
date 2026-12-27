@@ -1,9 +1,15 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:get/get.dart';
 
+import 'package:celechron/design/app_notification.dart';
 import 'package:celechron/design/components/ael_responsive.dart';
+import 'package:celechron/design/components/ael_shapes.dart';
 import 'package:celechron/design/components/ael_tab_bar.dart';
 import 'package:celechron/design/icons/ael_icons.dart';
 import 'package:celechron/design/theme/ael_theme.dart';
@@ -15,6 +21,7 @@ import 'package:celechron/page/option/option_view.dart';
 import 'package:celechron/page/scholar/scholar_view.dart';
 import 'package:celechron/page/task/task_view.dart';
 import 'package:celechron/services/ohos_native_service.dart';
+import 'package:celechron/services/shared_homework_service.dart';
 import 'package:celechron/services/update_service.dart';
 import 'package:celechron/utils/platform_features.dart';
 
@@ -40,6 +47,44 @@ class _HomePageState extends State<HomePage> {
   final PageController _pageController = PageController();
   Animation<double>? _routeSecondaryAnimation;
   bool _routeTransitionActive = false;
+  bool _isDraggingHomeworkFiles = false;
+  static const int _maxDroppedFileBytes = 300 * 1024 * 1024;
+
+  Future<void> _handleGlobalDroppedFiles(DropDoneDetails details) async {
+    final batch = <Map<String, dynamic>>[];
+    var skippedTooLarge = 0;
+    for (final xFile in details.files.take(20)) {
+      final path = xFile.path;
+      if (path.isEmpty) continue;
+      final entity = File(path);
+      try {
+        if (FileSystemEntity.typeSync(path) != FileSystemEntityType.file) {
+          continue;
+        }
+        final len = await entity.length();
+        if (len <= 0) continue;
+        if (len > _maxDroppedFileBytes) {
+          skippedTooLarge++;
+          continue;
+        }
+        final name = xFile.name.trim().isNotEmpty
+            ? xFile.name.trim()
+            : path.split(Platform.pathSeparator).last.split('/').last;
+        batch.add({'name': name, 'size': len, 'path': path});
+      } catch (e) {
+        debugPrint('HomePage global drop read failed ($path): $e');
+      }
+    }
+    if (skippedTooLarge > 0) {
+      AppNotification.info(
+        '部分文件已跳过',
+        '有 $skippedTooLarge 个文件超过 300 MB，暂不支持直接提交。',
+      );
+    }
+    if (batch.isNotEmpty) {
+      await SharedHomeworkService.instance.handleIncomingFiles(batch);
+    }
+  }
 
   late final List<Widget> _pages = [
     _KeepAlivePage(
@@ -243,7 +288,7 @@ class _HomePageState extends State<HomePage> {
           ),
         );
         if (!PlatformFeatures.isDesktop) return desktopBody;
-        return CallbackShortcuts(
+        final Widget shellWithShortcuts = CallbackShortcuts(
           bindings: <ShortcutActivator, VoidCallback>{
             SingleActivator(
               LogicalKeyboardKey.digit1,
@@ -272,6 +317,85 @@ class _HomePageState extends State<HomePage> {
             ): () => _selectTab(4),
           },
           child: Focus(autofocus: true, child: desktopBody),
+        );
+        return DropTarget(
+          enable: isRouteCurrent,
+          onDragEntered: (_) {
+            if (isRouteCurrent && mounted) {
+              setState(() => _isDraggingHomeworkFiles = true);
+            }
+          },
+          onDragExited: (_) {
+            if (_isDraggingHomeworkFiles && mounted) {
+              setState(() => _isDraggingHomeworkFiles = false);
+            }
+          },
+          onDragDone: (details) {
+            if (_isDraggingHomeworkFiles && mounted) {
+              setState(() => _isDraggingHomeworkFiles = false);
+            }
+            if (!isRouteCurrent) return;
+            unawaited(_handleGlobalDroppedFiles(details));
+          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              shellWithShortcuts,
+              if (_isDraggingHomeworkFiles && isRouteCurrent)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: ColoredBox(
+                      color: colors.pageBg.withValues(alpha: 0.82),
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AelSpacing.xxl,
+                            vertical: AelSpacing.xl,
+                          ),
+                          decoration: ShapeDecoration(
+                            color: colors.cardBg,
+                            shape: AelShapes.squircle(
+                              AelRadius.card,
+                              side: BorderSide(
+                                color: colors.primary,
+                                width: 1.8,
+                              ),
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                AelIcons.upload,
+                                size: 36,
+                                color: colors.primary,
+                              ),
+                              const SizedBox(height: AelSpacing.md),
+                              Text(
+                                '松开鼠标，选择目标作业并提交附件',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: colors.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: AelSpacing.xs),
+                              Text(
+                                '支持单文件或多文件拖入（单个不超过 300 MB）',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: colors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         );
       }
 

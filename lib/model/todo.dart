@@ -1,6 +1,76 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 import 'package:celechron/utils/json_utils.dart';
+
+/// 内存缓存 `dbOriginalWebPage['courses_todo']` 的 JSON 解析结果与活动->课程映射，
+/// 避免列表中每条 Todo、分享选择器与作业提交页反复执行全量 `jsonDecode`。
+class CoursesTodoCache {
+  CoursesTodoCache._();
+
+  static String? _lastRawJson;
+  static Map<String, dynamic>? _decoded;
+  static Map<String, String> _activityCourseMap = const <String, String>{};
+  static List<Todo>? _parsedTodos;
+
+  static void invalidate() {
+    _lastRawJson = null;
+    _decoded = null;
+    _activityCourseMap = const <String, String>{};
+    _parsedTodos = null;
+  }
+
+  static void _ensureFresh() {
+    try {
+      if (!Hive.isBoxOpen('dbOriginalWebPage')) {
+        invalidate();
+        return;
+      }
+      final raw = Hive.box('dbOriginalWebPage').get('courses_todo');
+      if (raw is! String || raw.trim().isEmpty) {
+        invalidate();
+        return;
+      }
+      if (raw == _lastRawJson && _decoded != null) return;
+      final decoded = asStringMap(jsonDecode(raw));
+      _lastRawJson = raw;
+      _decoded = decoded;
+      final map = <String, String>{};
+      final list = asDynamicList(decoded?['todo_list']);
+      if (list != null) {
+        for (final item in list) {
+          final m = asStringMap(item);
+          if (m == null) continue;
+          final id = m['id']?.toString() ?? '';
+          final cid = m['course_id']?.toString() ?? '';
+          if (id.isNotEmpty && cid.isNotEmpty) {
+            map[id] = cid;
+          }
+        }
+      }
+      _activityCourseMap = map;
+      _parsedTodos = null;
+    } catch (e) {
+      debugPrint('CoursesTodoCache decode failed: $e');
+      invalidate();
+    }
+  }
+
+  static String? lookupCourseId(String activityId) {
+    if (activityId.isEmpty) return null;
+    _ensureFresh();
+    return _activityCourseMap[activityId];
+  }
+
+  static List<Todo> getCachedTodos() {
+    _ensureFresh();
+    if (_parsedTodos != null) return _parsedTodos!;
+    final decoded = _decoded;
+    if (decoded == null) return const <Todo>[];
+    _parsedTodos = Todo.getAllFromCourses(decoded);
+    return _parsedTodos!;
+  }
+}
 
 enum HomeworkSubmissionStatus {
   unsubmitted, // 未提交
@@ -108,33 +178,15 @@ class Todo {
     }
   }
 
-  /// 优先使用当前 courseId；若历史缓存缺少该字段，从原始缓存中补全
+  /// 优先使用当前 courseId；若历史缓存缺少该字段，从带内存缓存的原始响应映射中补全
   String get resolvedCourseId {
     if (courseId.isNotEmpty) return courseId;
     if (id.isEmpty) return '';
-    try {
-      if (Hive.isBoxOpen('dbOriginalWebPage')) {
-        final box = Hive.box('dbOriginalWebPage');
-        final cached = box.get('courses_todo');
-        if (cached is String && cached.isNotEmpty) {
-          final decoded = jsonDecode(cached);
-          final list =
-              asDynamicList(decoded is Map ? decoded['todo_list'] : null);
-          if (list != null) {
-            for (final item in list) {
-              final m = asStringMap(item);
-              if (m != null && m['id']?.toString() == id) {
-                final cid = m['course_id']?.toString();
-                if (cid != null && cid.isNotEmpty) {
-                  courseId = cid;
-                  return cid;
-                }
-              }
-            }
-          }
-        }
-      }
-    } catch (_) {}
+    final cid = CoursesTodoCache.lookupCourseId(id);
+    if (cid != null && cid.isNotEmpty) {
+      courseId = cid;
+      return cid;
+    }
     return '';
   }
 

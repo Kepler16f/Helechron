@@ -1,11 +1,9 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter_miuix/miuix.dart' show MiuixPressFeedbackType;
 import 'package:get/get.dart';
-import 'package:hive/hive.dart';
 
 import 'package:celechron/database/database_helper.dart';
 import 'package:celechron/design/components/ael_components.dart';
@@ -22,7 +20,6 @@ import 'package:celechron/page/task/homework_submission_page.dart';
 import 'package:celechron/services/ohos_native_service.dart';
 import 'package:celechron/services/todo_task_sync.dart';
 import 'package:celechron/utils/global.dart';
-import 'package:celechron/utils/json_utils.dart';
 
 /// 候选作业目标模型（聚合自 Scholar.todos、持久化 courses_todo 缓存及已同步的任务列表）。
 class SharedHomeworkCandidate {
@@ -63,6 +60,9 @@ class SharedHomeworkService {
 
   final List<Map<String, dynamic>> _queuedSharedFiles =
       <Map<String, dynamic>>[];
+  final Map<String, ValueChanged<List<Map<String, dynamic>>>>
+  _activePageReceivers = <String, ValueChanged<List<Map<String, dynamic>>>>{};
+  String? _activeActivityId;
   bool _isPresentingPicker = false;
   bool _isDrainingNative = false;
 
@@ -71,6 +71,39 @@ class SharedHomeworkService {
     OhosNativeService.instance.installSharedFilesHandler(() {
       unawaited(consumeAndHandlePending());
     });
+  }
+
+  /// 注册当前停留在前台的作业提交页，供再次分享/拖入同一作业时直接追加附件而不重复入栈。
+  void registerActivePage(
+    String activityId,
+    ValueChanged<List<Map<String, dynamic>>> onAppend,
+  ) {
+    if (activityId.isEmpty) return;
+    _activeActivityId = activityId;
+    _activePageReceivers[activityId] = onAppend;
+  }
+
+  void unregisterActivePage(
+    String activityId,
+    ValueChanged<List<Map<String, dynamic>>> onAppend,
+  ) {
+    if (identical(_activePageReceivers[activityId], onAppend)) {
+      _activePageReceivers.remove(activityId);
+    }
+    if (_activeActivityId == activityId) {
+      _activeActivityId = _activePageReceivers.isEmpty
+          ? null
+          : _activePageReceivers.keys.last;
+    }
+  }
+
+  /// 统一入口：移动端系统分享或桌面端全局拖放文件均可直接调用。
+  Future<void> handleIncomingFiles(List<Map<String, dynamic>> files) async {
+    if (files.isEmpty) return;
+    _enqueueFiles(files);
+    if (_queuedSharedFiles.isNotEmpty && !_isPresentingPicker) {
+      await _presentWhenNavigatorReady();
+    }
   }
 
   /// 主动从原生通道拉取待处理的分享文件，并在导航栈就绪后弹出作业选择面板。
@@ -153,6 +186,23 @@ class SharedHomeworkService {
         sharedFiles: batch,
       );
       if (selected == null) return;
+
+      if (selected.isGraded && targetCtx.mounted) {
+        final confirmed = await showAelConfirmDialog(
+          context: targetCtx,
+          title: '作业已批改出分',
+          message: '「${selected.title}」已批改出分，确定要打开查看或尝试重新提交吗？',
+          confirmLabel: '继续打开',
+        );
+        if (!confirmed) return;
+      }
+
+      // 若用户当前已停留在同一作业提交页，直接把新分享/拖入附件追加进去，避免重复压栈
+      final receiver = _activePageReceivers[selected.activityId];
+      if (receiver != null && _activeActivityId == selected.activityId) {
+        receiver(batch);
+        return;
+      }
 
       final nav = navigatorKey.currentState;
       if (nav == null) return;
@@ -368,20 +418,14 @@ class SharedHomeworkService {
     }
 
     try {
-      if (Hive.isBoxOpen('dbOriginalWebPage')) {
-        final cached = Hive.box('dbOriginalWebPage').get('courses_todo');
-        if (cached is String && cached.trim().isNotEmpty) {
-          final decoded = asStringMap(jsonDecode(cached));
-          if (decoded != null) {
-            for (final t in Todo.getAllFromCourses(decoded)) {
-              if (t.id.isNotEmpty && seenTodoIds.add(t.id)) {
-                todos.add(t);
-              }
-            }
-          }
+      for (final t in CoursesTodoCache.getCachedTodos()) {
+        if (t.id.isNotEmpty && seenTodoIds.add(t.id)) {
+          todos.add(t);
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('SharedHomeworkService collect cached todos failed: $e');
+    }
 
     final tasks = Get.isRegistered<RxList<Task>>(tag: 'taskList')
         ? List<Task>.from(Get.find<RxList<Task>>(tag: 'taskList'))

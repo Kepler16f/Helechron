@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/design/components/ael_components.dart';
 import 'package:celechron/design/icons/ael_icons.dart';
 import 'package:celechron/model/location_mapper.dart';
@@ -187,8 +187,9 @@ class CalendarToIcal {
 
       await tempFile.writeAsString(icalContent);
 
-      await Share.shareXFiles(
-        [XFile(tempFile.path)],
+      await FileDownloadShareHelper.shareFiles(
+        [tempFile],
+        mimeTypes: const ['text/calendar'],
         subject: '浙大课程表',
         text: '从 Helechron 导出的课程表文件，可导入到其他日历应用中使用。',
       );
@@ -219,8 +220,9 @@ class CalendarToIcal {
 
       await tempFile.writeAsString(icalContent);
 
-      await Share.shareXFiles(
-        [XFile(tempFile.path)],
+      await FileDownloadShareHelper.shareFiles(
+        [tempFile],
+        mimeTypes: const ['text/calendar'],
         subject: '浙大课程表-$semesterName',
         text: '从 Helechron 导出的 $semesterName 课程表文件。',
       );
@@ -250,8 +252,9 @@ class CalendarToIcal {
 
       await tempFile.writeAsString(icalContent);
 
-      await Share.shareXFiles(
-        [XFile(tempFile.path)],
+      await FileDownloadShareHelper.shareFiles(
+        [tempFile],
+        mimeTypes: const ['text/calendar'],
         subject: '浙大课程表-完整版',
         text: '从 Helechron 导出的完整课程表文件，包含所有学期。',
       );

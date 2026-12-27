@@ -57,27 +57,28 @@ class ECardWidgetMessenger {
       return true;
     }
 
-    var httpClient = HttpClient();
-    httpClient.userAgent =
-        "E-CampusZJU/2.3.20 (iPhone; iOS 17.5.1; Scale/3.00)";
-    applyZjuNetworkDefense(httpClient);
-
     try {
-      var iPlanetDirectoryPro =
-          await ZjuAm.getSsoCookie(httpClient, username, password)
-              .catchError((e) => null);
-      var synjonesAuth =
-          await ECard.getSynjonesAuth(httpClient, iPlanetDirectoryPro);
-      var eCardAccount = await ECard.getAccount(httpClient, synjonesAuth);
-      await secureStorage.write(key: 'synjonesAuth', value: synjonesAuth);
-      await secureStorage.write(key: 'eCardAccount', value: eCardAccount);
-      await _pushCredentials();
-
-      return true;
+      return await withZjuHttpClient(
+        (httpClient) async {
+          var iPlanetDirectoryPro = await ZjuAm.getSsoCookie(
+            httpClient,
+            username!,
+            password!,
+          ).catchError((e) => null);
+          var synjonesAuth = await ECard.getSynjonesAuth(
+            httpClient,
+            iPlanetDirectoryPro,
+          );
+          var eCardAccount = await ECard.getAccount(httpClient, synjonesAuth);
+          await secureStorage.write(key: 'synjonesAuth', value: synjonesAuth);
+          await secureStorage.write(key: 'eCardAccount', value: eCardAccount);
+          await _pushCredentials();
+          return true;
+        },
+        userAgent: "E-CampusZJU/2.3.20 (iPhone; iOS 17.5.1; Scale/3.00)",
+      );
     } catch (e) {
       return false;
-    } finally {
-      httpClient.close(force: true);
     }
   }
 

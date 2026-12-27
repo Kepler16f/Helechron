@@ -213,7 +213,7 @@ class _CurriculumPlanPageState extends State<CurriculumPlanPage> {
             const SizedBox(width: 8),
             CupertinoButton(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              minSize: 28,
+              minimumSize: const Size.square(28),
               color: warnColor,
               borderRadius: BorderRadius.circular(8),
               onPressed: _c.isSyncing.value
@@ -390,7 +390,7 @@ class _CurriculumPlanPageState extends State<CurriculumPlanPage> {
                       horizontal: 10,
                       vertical: 9,
                     ),
-                    minSize: 36,
+                    minimumSize: const Size.square(36),
                     color: _c.pdfPath.value != null
                         ? _springInk(context).withValues(alpha: 0.14)
                         : accent,
@@ -1556,7 +1556,7 @@ class _CurriculumPlanPageState extends State<CurriculumPlanPage> {
                           horizontal: 8,
                           vertical: 3,
                         ),
-                        minSize: 24,
+                        minimumSize: const Size.square(24),
                         onPressed: () =>
                             Navigator.of(context, rootNavigator: true).push(
                               AelPageRoute(

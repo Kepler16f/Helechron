@@ -29,6 +29,7 @@ import 'package:celechron/services/diagnostic_log_service.dart';
 import 'package:celechron/services/refresh_coordinator.dart';
 import 'package:celechron/services/scholar_widget_sync.dart';
 import 'package:celechron/services/shared_homework_service.dart';
+import 'package:celechron/services/storage_cache_service.dart';
 import 'package:celechron/worker/desktop_background_refresh.dart';
 import 'package:celechron/worker/ecard_widget_messenger.dart';
 import 'package:celechron/database/database_helper.dart';
@@ -101,6 +102,8 @@ Future<void> _bootstrap() async {
 
   // 尽可能早地声明前台活跃
   await RefreshCoordinator.setForegroundActive(true);
+  // 启动时异步清理超过 24 小时的作业暂存附件副本
+  unawaited(StorageCacheService.instance.pruneStaleStagingFiles());
 
   // 初始化数据库
   var db = Get.put(DatabaseHelper(), tag: 'db');

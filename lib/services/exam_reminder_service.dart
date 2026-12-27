@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
+import 'package:hive/hive.dart';
 
 import 'package:celechron/model/exam.dart';
 import 'package:celechron/model/option.dart';
@@ -12,15 +14,30 @@ import 'package:celechron/utils/json_utils.dart';
 class ExamReminderService {
   ExamReminderService._();
 
-  static const String _notifiedKey = 'notifiedExamIds';
+  static const String _legacyNotifiedKey = 'notifiedExamIds';
+  static const String _optionsNotifiedKey = 'notified_exam_ids';
+  static const String _optionsPushKey = 'pushOnExamReminder';
   static bool _permissionCheckedThisSession = false;
   static DateTime _lastCheckAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  static Future<Box?> _tryOpenOptionsBox() async {
+    try {
+      if (Hive.isBoxOpen('dbOptions')) {
+        return Hive.box('dbOptions');
+      }
+      return await Hive.openBox('dbOptions');
+    } catch (e) {
+      debugPrint('ExamReminderService optionsBox unavailable: $e');
+      return null;
+    }
+  }
 
   /// 检查是否有即将开始的考试（考前 1 小时内），索取通知权限并发送考前提醒通知。
   static Future<void> checkAndNotifyUpcomingExams(
     Scholar scholar, {
     bool requestPermissionIfNeeded = false,
     bool force = false,
+    FlutterSecureStorage? legacyStorageOverride,
   }) async {
     final now = DateTime.now();
     if (!force && now.difference(_lastCheckAt) < const Duration(seconds: 45)) {
@@ -28,13 +45,25 @@ class ExamReminderService {
     }
     _lastCheckAt = now;
 
-    const secureStorage = FlutterSecureStorage();
+    final secureStorage =
+        legacyStorageOverride ?? const FlutterSecureStorage();
+    final optionsBox = await _tryOpenOptionsBox();
+
     bool enabled = true;
     if (Get.isRegistered<Option>(tag: 'option')) {
       enabled = Get.find<Option>(tag: 'option').pushOnExamReminder.value;
+    } else if (optionsBox != null && optionsBox.containsKey(_optionsPushKey)) {
+      final raw = optionsBox.get(_optionsPushKey);
+      enabled = raw is bool ? raw : raw?.toString() != 'false';
     } else {
-      final stored = await secureStorage.read(key: 'pushOnExamReminder');
-      enabled = stored != 'false';
+      final stored = await secureStorage.read(key: _optionsPushKey);
+      if (stored != null) {
+        enabled = stored != 'false';
+        if (optionsBox != null) {
+          await optionsBox.put(_optionsPushKey, enabled);
+          await secureStorage.delete(key: _optionsPushKey);
+        }
+      }
     }
     if (!enabled) return;
 
@@ -60,9 +89,25 @@ class ExamReminderService {
       }
     }
 
-    // 读取已提醒过的考试 ID 集合
-    final notifiedRaw = await secureStorage.read(key: _notifiedKey);
+    // 读取已提醒过的考试 ID 集合（优先 dbOptions，若仅存留于旧版安全存储则自动迁移并清理）
     final notifiedIds = <String>{};
+    String? notifiedRaw;
+    var migratedFromLegacy = false;
+    if (optionsBox != null) {
+      final boxVal = optionsBox.get(_optionsNotifiedKey);
+      if (boxVal is List) {
+        notifiedIds.addAll(boxVal.map((e) => e.toString()));
+      } else if (boxVal is String && boxVal.isNotEmpty) {
+        notifiedRaw = boxVal;
+      }
+    }
+    if (notifiedIds.isEmpty && (notifiedRaw == null || notifiedRaw.isEmpty)) {
+      final legacyRaw = await secureStorage.read(key: _legacyNotifiedKey);
+      if (legacyRaw != null && legacyRaw.isNotEmpty) {
+        notifiedRaw = legacyRaw;
+        migratedFromLegacy = true;
+      }
+    }
     if (notifiedRaw != null && notifiedRaw.isNotEmpty) {
       try {
         final decoded = jsonDecode(notifiedRaw);
@@ -71,7 +116,9 @@ class ExamReminderService {
               .map(asString)
               .whereType<String>(),
         );
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('ExamReminderService decode notifiedIds failed: $e');
+      }
     }
 
     var notifiedChanged = false;
@@ -119,9 +166,14 @@ class ExamReminderService {
       notifiedChanged = true;
     }
 
-    if (notifiedChanged) {
+    if (optionsBox != null && (notifiedChanged || migratedFromLegacy)) {
+      await optionsBox.put(_optionsNotifiedKey, notifiedIds.toList());
+      if (migratedFromLegacy) {
+        await secureStorage.delete(key: _legacyNotifiedKey);
+      }
+    } else if (optionsBox == null && notifiedChanged) {
       await secureStorage.write(
-        key: _notifiedKey,
+        key: _legacyNotifiedKey,
         value: jsonEncode(notifiedIds.toList()),
       );
     }

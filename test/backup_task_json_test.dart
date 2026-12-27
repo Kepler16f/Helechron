@@ -83,34 +83,42 @@ void main() {
     }
 
     test('VEVENT 映射为固定日程，uid 加 ics- 前缀', () {
+      final base = DateTime.now().add(const Duration(days: 30));
+      final start = DateTime(base.year, base.month, base.day, 8);
+      final end = DateTime(base.year, base.month, base.day, 9, 30);
       final task = BackupService.taskFromIcsEntry(entry(
-        start: DateTime(2026, 10, 1, 8),
-        end: DateTime(2026, 10, 1, 9, 30),
+        start: start,
+        end: end,
       ), {});
       expect(task, isNotNull);
       expect(task!.type, TaskType.fixed);
       expect(task.uid, 'ics-evt-1');
       expect(task.summary, '测试日程');
-      expect(task.startTime, DateTime(2026, 10, 1, 8));
-      expect(task.endTime, DateTime(2026, 10, 1, 9, 30));
+      expect(task.startTime, start);
+      expect(task.endTime, end);
     });
 
     test('VTODO 映射为 DDL', () {
+      final base = DateTime.now().add(const Duration(days: 30));
+      final start = DateTime(base.year, base.month, base.day, 12);
+      final end = DateTime(base.year, base.month, base.day + 1, 23, 59);
       final task = BackupService.taskFromIcsEntry(entry(
         isTodo: true,
-        start: DateTime(2026, 10, 1, 12),
-        end: DateTime(2026, 10, 2, 23, 59),
+        start: start,
+        end: end,
       ), {});
       expect(task!.type, TaskType.deadline);
-      expect(task.endTime, DateTime(2026, 10, 2, 23, 59));
+      expect(task.endTime, end);
     });
 
     test('结束时间与开始时间相同的全天条目补足一天', () {
+      final base = DateTime.now().add(const Duration(days: 30));
+      final start = DateTime(base.year, base.month, base.day);
       final task = BackupService.taskFromIcsEntry(entry(
-        start: DateTime(2026, 10, 1),
-        end: DateTime(2026, 10, 1),
+        start: start,
+        end: start,
       ), {});
-      expect(task!.endTime, DateTime(2026, 10, 2));
+      expect(task!.endTime, DateTime(base.year, base.month, base.day + 1));
     });
 
     test('一天前已结束的条目被判定为过期', () {

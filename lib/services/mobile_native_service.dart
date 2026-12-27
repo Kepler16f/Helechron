@@ -727,6 +727,24 @@ class MobileNativeService {
     }
   }
 
+  /// 获取或生成由 Android Keystore / iOS Keychain 硬件保护的 32 字节 Base64 密钥。
+  Future<String?> getOrCreateVaultKey() async {
+    try {
+      final key = await _widgetChannel.invokeMethod<String>(
+        'getOrCreateVaultKey',
+      );
+      if (key != null && key.trim().isNotEmpty) {
+        return key.trim();
+      }
+      return null;
+    } on PlatformException catch (e) {
+      debugPrint('MobileNativeService getOrCreateVaultKey failed: $e');
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   Future<bool> installApk(String filePath) async {
     if (!Platform.isAndroid) return false;
     try {

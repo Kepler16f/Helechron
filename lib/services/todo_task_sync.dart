@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:celechron/database/database_helper.dart';
 import 'package:celechron/design/components/ael_components.dart';
@@ -134,6 +133,30 @@ class TodoTaskSync {
       }
     } catch (e) {
       debugPrint('TodoTaskSync.clearHomeworkStatus error: $e');
+    }
+  }
+
+  /// 导出持久化作业状态映射副本（供备份导出使用）。
+  static Map<String, dynamic> exportStatusMap() {
+    final raw = _getStatusMap();
+    return Map<String, dynamic>.from(raw);
+  }
+
+  /// 合并导入备份中的作业状态映射并落盘。
+  static Future<void> importStatusMap(Map<String, dynamic> data) async {
+    try {
+      if (Hive.isBoxOpen('dbOptions')) {
+        final box = Hive.box('dbOptions');
+        final current = _getStatusMap();
+        data.forEach((key, value) {
+          if (value is Map) {
+            current[key] = Map<String, dynamic>.from(value);
+          }
+        });
+        await box.put(kHomeworkStatusMapKey, jsonEncode(current));
+      }
+    } catch (e) {
+      debugPrint('TodoTaskSync.importStatusMap error: $e');
     }
   }
 
@@ -354,14 +377,10 @@ class TodoTaskSync {
     String? errorMsg;
 
     try {
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 8);
-      applyZjuNetworkDefense(
-        client,
+      final res = await withZjuHttpClient(
+        (client) => Courses.fetchActivityReadsForCourse(client, courseId),
         connectionTimeout: const Duration(seconds: 8),
       );
-
-      final res = await Courses.fetchActivityReadsForCourse(client, courseId);
       if (res != null) {
         final reads = asDynamicList(res['activity_reads']);
         if (reads != null) {
@@ -374,7 +393,6 @@ class TodoTaskSync {
           }
         }
       }
-      client.close(force: true);
     } catch (e) {
       errorMsg = e.toString();
     }

@@ -15,6 +15,8 @@ bool isRateLimitedResponse({
           lower.contains('too many requests') ||
           lower.contains('限频') ||
           lower.contains('访问过于频繁') ||
+          lower.contains('请求过于频繁') ||
+          lower.contains('过于频繁') ||
           lower.contains('waf') ||
           lower.contains('captcha_error') ||
           lower.contains('验证码')) {
@@ -45,10 +47,12 @@ class HostThrottleState {
     Random? random,
   }) : _random = random ?? Random();
 
-  Duration nextIntervalWithJitter() {
-    // 基础间隔 ~250ms，附加小幅随机抖动
+  Duration nextIntervalWithJitter({Duration? overrideMinInterval}) {
+    final effective = overrideMinInterval ?? minInterval;
+    if (effective <= Duration.zero) return Duration.zero;
+    // 基础间隔附加小幅随机抖动
     final jitterMs = _random.nextInt(61) - 30; // -30ms ~ +30ms
-    final totalMs = max(100, minInterval.inMilliseconds + jitterMs);
+    final totalMs = max(100, effective.inMilliseconds + jitterMs);
     return Duration(milliseconds: totalMs);
   }
 }
@@ -98,32 +102,38 @@ class RequestThrottle {
       minInterval: minInterval,
     );
 
-    // 1. 若当前活跃请求数达到上限，FIFO 进入等待队列
-    if (state.inFlight >= state.maxConcurrency) {
+    // 1. 若当前活跃请求数达到上限，FIFO 进入等待队列；取得许可后立刻占用名额，避免并发穿透
+    while (state.inFlight >= state.maxConcurrency) {
       final completer = Completer<void>();
       state.queue.add(completer);
       await completer.future;
     }
-
-    // 2. 检查并等待退避期（若因 429/限频正处于退避中）
-    final now = _clock();
-    if (state.backoffUntil.isAfter(now)) {
-      final waitDuration = state.backoffUntil.difference(now);
-      await _delay(waitDuration);
-    }
-
-    // 3. 削峰：保证请求启动的最小间隔
-    final nowAfterBackoff = _clock();
-    final elapsedSinceLastStart =
-        nowAfterBackoff.difference(state.lastStartTime);
-    final targetInterval = state.nextIntervalWithJitter();
-    if (elapsedSinceLastStart < targetInterval) {
-      final spacingWait = targetInterval - elapsedSinceLastStart;
-      await _delay(spacingWait);
-    }
-
     state.inFlight++;
-    state.lastStartTime = _clock();
+
+    try {
+      // 2. 检查并等待退避期（若因 429/限频正处于退避中）
+      final now = _clock();
+      if (state.backoffUntil.isAfter(now)) {
+        final waitDuration = state.backoffUntil.difference(now);
+        await _delay(waitDuration);
+      }
+
+      // 3. 削峰：保证请求启动的最小间隔
+      final nowAfterBackoff = _clock();
+      final elapsedSinceLastStart =
+          nowAfterBackoff.difference(state.lastStartTime);
+      final targetInterval =
+          state.nextIntervalWithJitter(overrideMinInterval: minInterval);
+      if (elapsedSinceLastStart < targetInterval) {
+        final spacingWait = targetInterval - elapsedSinceLastStart;
+        await _delay(spacingWait);
+      }
+
+      state.lastStartTime = _clock();
+    } catch (_) {
+      release(host);
+      rethrow;
+    }
   }
 
   /// 释放并发许可
@@ -143,8 +153,7 @@ class RequestThrottle {
     String host, {
     Duration baseBackoff = const Duration(milliseconds: 1500),
   }) {
-    final state = _hosts[host];
-    if (state == null) return;
+    final state = _getState(host);
 
     state.backoffAttempt++;
     final multiplier = pow(2, min(state.backoffAttempt - 1, 3)).toDouble();

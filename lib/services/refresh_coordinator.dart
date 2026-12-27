@@ -217,6 +217,10 @@ class RefreshCoordinator {
 
   static final RefreshCoordinationStore _defaultStore =
       RefreshCoordinationStore();
+  @visibleForTesting
+  static RefreshCoordinationStore? debugStoreOverride;
+  static RefreshCoordinationStore get _store =>
+      debugStoreOverride ?? _defaultStore;
   static final Map<String, _InProcessFlight> _inProcessFlights = {};
   static final Map<String, Future<void>> _accountTails = {};
   static Future<void> _foregroundLeaseQueue = Future<void>.value();
@@ -225,7 +229,7 @@ class RefreshCoordinator {
   static Future<void> setForegroundActive(bool active) {
     final update = _foregroundLeaseQueue.then((_) async {
       try {
-        await _defaultStore.setForegroundActive(active);
+        await _store.setForegroundActive(active);
         if (_foregroundActive != active) {
           _foregroundActive = active;
           DiagnosticLogService.instance.record(
@@ -253,7 +257,7 @@ class RefreshCoordinator {
   static Future<bool> shouldYieldBackground({
     @visibleForTesting RefreshCoordinationStore? coordinationStore,
   }) {
-    return _hasActiveForeground(coordinationStore ?? _defaultStore);
+    return _hasActiveForeground(coordinationStore ?? _store);
   }
 
   static Future<T> run<T>({
@@ -265,7 +269,7 @@ class RefreshCoordinator {
     T Function()? backgroundYieldResult,
     @visibleForTesting RefreshCoordinationStore? coordinationStore,
   }) {
-    final store = coordinationStore ?? _defaultStore;
+    final store = coordinationStore ?? _store;
     if (origin == RefreshOrigin.background && backgroundYieldResult != null) {
       return _runBackground(
         account: account,

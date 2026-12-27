@@ -17,6 +17,7 @@ import hilog from '@ohos.hilog';
 import preferences from '@ohos.data.preferences';
 import { buildCourseFormData, scheduleNextBoundary, refreshLiveMarker, PRECISION_EXACT } from '../widget/CourseStateHelper';
 import { buildSimpleCourseFormData, scheduleSimpleBoundary } from '../widget/SimpleCourseStateHelper';
+import { HuksVaultHelper } from '../widget/HuksVaultHelper';
 
 const DOMAIN = 0x0000;
 const TAG = 'HelechronNative';
@@ -344,6 +345,27 @@ export default class EntryAbility extends FlutterAbility {
     return `homework_file_${fallbackIndex + 1}`;
   }
 
+  private pruneStaleHomeworkCache(baseDir: string, maxAgeMs: number = 24 * 60 * 60 * 1000): void {
+    try {
+      const now = Date.now();
+      const entries = fileIo.listFileSync(baseDir);
+      for (let i = 0; i < entries.length; i++) {
+        const entryPath = `${baseDir}/${entries[i]}`;
+        try {
+          const stat = fileIo.statSync(entryPath);
+          const mtimeMs = stat.mtime > 1e12 ? stat.mtime : stat.mtime * 1000;
+          if (now - mtimeMs > maxAgeMs) {
+            if (stat.isDirectory()) {
+              fileIo.rmdirSync(entryPath);
+            } else {
+              fileIo.unlinkSync(entryPath);
+            }
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   /// 将外部选择器或系统分享传入的临时授权 URI 分块流式转存至应用缓存目录，
   /// 返回 { name, size, path }，避免 30MB~300MB 大附件通过 MethodChannel 传字节数组引发内存暴涨或截断。
   private async stageUriToHomeworkCache(
@@ -367,6 +389,7 @@ export default class EntryAbility extends FlutterAbility {
       } catch (_) {
         // already exists
       }
+      this.pruneStaleHomeworkCache(baseDir);
       const slotDir = `${baseDir}/${Date.now()}_${this.sharedFileSeq}`;
       try {
         await fileIo.mkdir(slotDir);
@@ -1292,6 +1315,9 @@ export default class EntryAbility extends FlutterAbility {
       case 'setPaymentCredentials':
         this.setPaymentCredentials(call, result);
         break;
+      case 'getOrCreateVaultKey':
+        this.getOrCreateVaultKey(result);
+        break;
       case 'consumePendingRoute':
         this.consumePendingRoute(result);
         break;
@@ -2075,6 +2101,16 @@ export default class EntryAbility extends FlutterAbility {
     }
   }
 
+  private async getOrCreateVaultKey(result: MethodResult): Promise<void> {
+    try {
+      const key = await HuksVaultHelper.getOrCreateVaultKey(this.context);
+      result.success(key);
+    } catch (e) {
+      hilog.error(DOMAIN, TAG, `getOrCreateVaultKey failed: ${JSON.stringify(e)}`);
+      result.success(null);
+    }
+  }
+
   /// 保存校园卡鉴权凭据，供付款码小组件与放大页在原生侧直接取码及过期自动重登。
   private async setPaymentCredentials(call: MethodCall, result: MethodResult): Promise<void> {
     try {
@@ -2088,7 +2124,8 @@ export default class EntryAbility extends FlutterAbility {
         await prefs.put('synjonesAuth', '');
         await prefs.put('eCardAccount', '');
         await prefs.put('zjuUsername', '');
-        await prefs.put('zjuPassword', '');
+        await prefs.delete('zjuPassword');
+        await prefs.delete('zjuPasswordEnc');
         await prefs.put('paymentCode', '');
         await prefs.put('hasCode', '0');
         await prefs.flush();
@@ -2105,10 +2142,12 @@ export default class EntryAbility extends FlutterAbility {
         await prefs.put('zjuUsername', username);
       }
       if (password.length > 0) {
-        await prefs.put('zjuPassword', password);
+        const encrypted = await HuksVaultHelper.encryptString(password);
+        await prefs.put('zjuPasswordEnc', encrypted);
+        await prefs.delete('zjuPassword');
       }
       await prefs.flush();
-      hilog.info(DOMAIN, TAG, 'setPaymentCredentials: stored');
+      hilog.info(DOMAIN, TAG, 'setPaymentCredentials: stored (HUKS encrypted)');
       result.success(true);
     } catch (e) {
       hilog.error(DOMAIN, TAG, `setPaymentCredentials failed: ${JSON.stringify(e)}`);

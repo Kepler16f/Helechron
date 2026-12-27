@@ -22,6 +22,7 @@ import 'package:celechron/page/scholar/course_detail/courseware_batch_page.dart'
 import 'package:celechron/page/scholar/scholar_view.dart';
 import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/services/secure_storage_service.dart';
+import 'package:celechron/utils/platform_features.dart';
 
 Widget _wrapApp(Widget child) {
   final bundle = AelThemeEngine.resolve(
@@ -163,6 +164,7 @@ void main() {
           });
 
       try {
+        PlatformFeatures.debugOverride = DebugPlatformOverride.ohos;
         final ok = await FileDownloadShareHelper.shareFiles(
           [sampleFile],
           mimeTypes: const ['application/pdf'],
@@ -171,6 +173,7 @@ void main() {
         expect(ok, isTrue);
         expect(calls, isNotEmpty);
       } finally {
+        PlatformFeatures.debugOverride = null;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(nativeChannel, null);
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -200,6 +203,7 @@ void main() {
           });
 
       try {
+        PlatformFeatures.debugOverride = DebugPlatformOverride.ohos;
         const key = 'courseware|学在浙大_101_202_lec1.pdf';
         const externalPath = '/storage/emulated/0/Download/课件/lec1.pdf';
         await FileDownloadShareHelper.saveDownloadRecord(
@@ -230,6 +234,7 @@ void main() {
         final recDeleted = await FileDownloadShareHelper.getDownloadRecord(key);
         expect(recDeleted, isNull);
       } finally {
+        PlatformFeatures.debugOverride = null;
         FileDownloadShareHelper.setRecordsFilePathForTest(null);
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(nativeChannel, null);
@@ -285,6 +290,7 @@ void main() {
           });
 
       try {
+        PlatformFeatures.debugOverride = DebugPlatformOverride.ohos;
         // 1. Direct multi-file share passes all 3 files (not just the last one)
         final ok = await FileDownloadShareHelper.shareFiles(
           [f1, f2, f3],
@@ -358,6 +364,7 @@ void main() {
         expect(mergedContent, contains('[2/2] 高数_02_语音字幕.txt'));
         expect(mergedContent, contains('第二讲内容'));
       } finally {
+        PlatformFeatures.debugOverride = null;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(pathProviderChannel, null);
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -482,6 +489,7 @@ void main() {
 
       bool? shareResult;
       try {
+        PlatformFeatures.debugOverride = DebugPlatformOverride.ohos;
         await tester.pumpWidget(
           _wrapApp(
             Builder(
@@ -515,6 +523,7 @@ void main() {
         expect(sharedPaths, contains(sub1.path));
         expect(sharedPaths, contains(sub2.path));
       } finally {
+        PlatformFeatures.debugOverride = null;
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(pathProviderChannel, null);
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

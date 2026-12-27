@@ -1092,6 +1092,27 @@ class OhosNativeService {
     }
   }
 
+  /// 获取或生成由系统安全密钥库（Android Keystore / iOS Keychain / OHOS HUKS）保护的 32 字节 Base64 主密钥。
+  /// 桌面端返回 null，由 Dart 侧保持既有本机派生加密方案以兼容存量数据。
+  Future<String?> getOrCreateVaultKey() async {
+    if (PlatformFeatures.isDesktop) return null;
+    if (PlatformFeatures.usesFlutterPlugins) {
+      return MobileNativeService.instance.getOrCreateVaultKey();
+    }
+    try {
+      final key = await _channel.invokeMethod<String>('getOrCreateVaultKey');
+      if (key != null && key.trim().isNotEmpty) {
+        return key.trim();
+      }
+      return null;
+    } on PlatformException catch (e) {
+      debugPrint('OhosNativeService getOrCreateVaultKey failed: $e');
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
   /// 请求原生端退出应用（关闭 Ability 并退回桌面）。
   Future<void> exitApp() async {
     if (PlatformFeatures.isDesktop) {

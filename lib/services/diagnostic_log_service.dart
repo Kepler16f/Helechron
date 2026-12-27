@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
+import 'package:celechron/services/file_download_share_helper.dart';
 
 import 'diagnostic_report.dart';
 import 'diagnostic_sanitizer.dart';
@@ -203,8 +203,10 @@ class DiagnosticLogService {
       flush: true,
     );
     await _pruneExports(directory);
-    await Share.shareXFiles(
-      [XFile(file.path, mimeType: 'text/plain')],
+    await FileDownloadShareHelper.shareFiles(
+      [file],
+      mimeTypes: const ['text/plain'],
+      subject: fileName,
       text: 'Helechron 测试日志：$fileName',
     );
     return fileName;

@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart' show LinearProgressIndicator;
 import 'package:get/get.dart';
@@ -14,6 +16,70 @@ import 'package:celechron/services/mobile_native_service.dart';
 import 'package:celechron/utils/platform_features.dart';
 import 'package:celechron/worker/fuse.dart';
 
+/// 用于中断正在进行中的更新包下载并清理残留半截文件。
+class UpdateDownloadToken {
+  bool _isCancelled = false;
+  HttpClient? _client;
+  StreamSubscription<List<int>>? _subscription;
+  IOSink? _sink;
+  File? _outFile;
+  Completer<void>? _completer;
+
+  bool get isCancelled => _isCancelled;
+
+  void _attach({
+    required HttpClient client,
+    required File outFile,
+    IOSink? sink,
+    StreamSubscription<List<int>>? subscription,
+    Completer<void>? completer,
+  }) {
+    _client = client;
+    _outFile = outFile;
+    if (sink != null) _sink = sink;
+    if (subscription != null) _subscription = subscription;
+    if (completer != null) _completer = completer;
+  }
+
+  Future<void> cancel() async {
+    if (_isCancelled) return;
+    _isCancelled = true;
+    final c = _completer;
+    _completer = null;
+    if (c != null && !c.isCompleted) {
+      c.complete();
+    }
+    try {
+      await _subscription?.cancel();
+    } catch (e) {
+      debugPrint('UpdateDownloadToken cancel subscription failed: $e');
+    }
+    _subscription = null;
+    try {
+      await _sink?.close();
+    } catch (e) {
+      debugPrint('UpdateDownloadToken close sink failed: $e');
+    }
+    _sink = null;
+    try {
+      _client?.close(force: true);
+    } catch (e) {
+      debugPrint('UpdateDownloadToken close client failed: $e');
+    }
+    _client = null;
+    final partial = _outFile;
+    if (partial != null) {
+      try {
+        if (await partial.exists()) {
+          await partial.delete();
+        }
+      } catch (e) {
+        debugPrint('UpdateDownloadToken delete partial file failed: $e');
+      }
+    }
+  }
+}
+
 /// 远程 Release 信息模型
 class ReleaseInfo {
   final String tagName;
@@ -23,10 +89,16 @@ class ReleaseInfo {
   final String body;
   final String htmlUrl;
   final String? apkDownloadUrl;
+  final String? apkAssetName;
+  final String? apkSha256Url;
+  final String? apkSha256;
   final String? ipaDownloadUrl;
   final String? hapDownloadUrl;
   final String? desktopDownloadUrl;
   final String? desktopAssetName;
+  final String? desktopSha256Url;
+  final String? desktopSha256;
+  final String? checksumsUrl;
   final int? desktopAssetSize;
   final int? apkSize;
   final String? publishedAt;
@@ -41,10 +113,16 @@ class ReleaseInfo {
     required this.body,
     required this.htmlUrl,
     this.apkDownloadUrl,
+    this.apkAssetName,
+    this.apkSha256Url,
+    this.apkSha256,
     this.ipaDownloadUrl,
     this.hapDownloadUrl,
     this.desktopDownloadUrl,
     this.desktopAssetName,
+    this.desktopSha256Url,
+    this.desktopSha256,
+    this.checksumsUrl,
     this.desktopAssetSize,
     this.apkSize,
     this.publishedAt,
@@ -57,10 +135,56 @@ class UpdateService {
   UpdateService._();
   static final UpdateService instance = UpdateService._();
 
-  final HttpClient _httpClient = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 10);
-
   static const String _kAutoCheckUpdateKey = 'option_auto_check_update';
+
+  HttpClient _createStrictHttpClient({
+    Duration timeout = const Duration(seconds: 15),
+  }) {
+    return HttpClient()
+      ..connectionTimeout = timeout
+      ..idleTimeout = const Duration(seconds: 15)
+      ..badCertificateCallback = null;
+  }
+
+  /// 从 Release 说明或 checksums 文本中提取指定资产文件对应的 SHA-256（64 位十六进制）。
+  @visibleForTesting
+  static String? extractExpectedSha256(String text, String assetName) {
+    if (text.trim().isEmpty || assetName.trim().isEmpty) return null;
+    final lowerAsset = assetName.trim().toLowerCase();
+    final hexPattern = RegExp(r'\b([a-fA-F0-9]{64})\b');
+
+    final lines = text.split(RegExp(r'\r?\n'));
+    for (final rawLine in lines) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (line.toLowerCase().contains(lowerAsset)) {
+        final match = hexPattern.firstMatch(line);
+        if (match != null) {
+          return match.group(1)!.toLowerCase();
+        }
+      }
+    }
+
+    // 针对单独的 `<asset>.sha256` 文本（严格只包含裸 64 位十六进制哈希，避免误匹配其他文件名）
+    final nonEmptyLines = lines.map((l) => l.trim()).where((l) => l.isNotEmpty).toList();
+    if (nonEmptyLines.length == 1 &&
+        RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(nonEmptyLines.first)) {
+      return nonEmptyLines.first.toLowerCase();
+    }
+    return null;
+  }
+
+  /// 流式计算本地文件 SHA-256 并与期望哈希比对。
+  @visibleForTesting
+  static Future<bool> verifyFileSha256(File file, String expectedHex) async {
+    final normalizedExpected = expectedHex.trim().toLowerCase();
+    if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(normalizedExpected)) {
+      return false;
+    }
+    if (!await file.exists()) return false;
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString().toLowerCase() == normalizedExpected;
+  }
 
   bool get autoCheckUpdate {
     try {
@@ -68,7 +192,8 @@ class UpdateService {
       final val = db.optionsBox.get(_kAutoCheckUpdateKey);
       if (val is bool) return val;
       return true; // 默认开启
-    } catch (_) {
+    } catch (e) {
+      debugPrint('UpdateService autoCheckUpdate read failed: $e');
       return true;
     }
   }
@@ -77,17 +202,23 @@ class UpdateService {
     try {
       final db = Get.find<DatabaseHelper>(tag: 'db');
       db.optionsBox.put(_kAutoCheckUpdateKey, val);
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('UpdateService autoCheckUpdate write failed: $e');
+    }
   }
 
-  /// 检查 GitHub 最新 Release
+  /// 检查 GitHub 最新 Release（仅 Android / 桌面端启用应用内更新）。
   Future<ReleaseInfo?> checkUpdate({bool force = false}) async {
+    if (!PlatformFeatures.hasInAppUpdateCheck && !force) return null;
+    final client = _createStrictHttpClient(
+      timeout: const Duration(seconds: 10),
+    );
     try {
       final fuse = Fuse();
       const apiUrl =
           'https://api.github.com/repos/Kepler16f/Helechron/releases/latest';
 
-      final request = await _httpClient.getUrl(Uri.parse(apiUrl));
+      final request = await client.getUrl(Uri.parse(apiUrl));
       request.headers.set(HttpHeaders.userAgentHeader, 'Helechron');
       request.headers.set(
         HttpHeaders.acceptHeader,
@@ -129,14 +260,17 @@ class UpdateService {
         remoteBuild = int.tryParse(tagMatch.group(4) ?? '0') ?? 0;
       }
 
-      // 解析资源下载链接
+      // 解析资源下载链接与可选校验文件
       String? apkUrl;
+      String? apkName;
       String? ipaUrl;
       String? hapUrl;
       int? apkSize;
       String? desktopUrl;
       String? desktopName;
       int? desktopSize;
+      String? checksumsUrl;
+      final sha256UrlsByLowerAsset = <String, String>{};
 
       final isArm64 = _isCurrentCpuArm64();
       final assets = data['assets'] as List? ?? [];
@@ -146,8 +280,16 @@ class UpdateService {
           final name = rawName.toLowerCase();
           final downloadUrl = a['browser_download_url']?.toString();
           final size = a['size'] as int?;
-          if (name.endsWith('.apk')) {
+          if (downloadUrl == null || downloadUrl.isEmpty) continue;
+
+          if (name.endsWith('.sha256')) {
+            final targetAsset = name.substring(0, name.length - 7);
+            sha256UrlsByLowerAsset[targetAsset] = downloadUrl;
+          } else if (name == 'checksums.txt' || name == 'sha256sums.txt') {
+            checksumsUrl = downloadUrl;
+          } else if (name.endsWith('.apk')) {
             apkUrl = downloadUrl;
+            apkName = rawName;
             apkSize = size;
           } else if (name.endsWith('.ipa')) {
             ipaUrl = downloadUrl;
@@ -175,6 +317,19 @@ class UpdateService {
         }
       }
 
+      final apkShaUrl = apkName != null
+          ? sha256UrlsByLowerAsset[apkName.toLowerCase()]
+          : null;
+      final desktopShaUrl = desktopName != null
+          ? sha256UrlsByLowerAsset[desktopName.toLowerCase()]
+          : null;
+      final apkShaInline = apkName != null
+          ? extractExpectedSha256(body, apkName)
+          : null;
+      final desktopShaInline = desktopName != null
+          ? extractExpectedSha256(body, desktopName)
+          : null;
+
       final hasUpdate = _isRemoteNewer(
         localVersion: fuse.version,
         localBuild: fuse.build,
@@ -194,10 +349,16 @@ class UpdateService {
         body: body,
         htmlUrl: htmlUrl,
         apkDownloadUrl: apkUrl,
+        apkAssetName: apkName,
+        apkSha256Url: apkShaUrl,
+        apkSha256: apkShaInline,
         ipaDownloadUrl: ipaUrl,
         hapDownloadUrl: hapUrl,
         desktopDownloadUrl: desktopUrl,
         desktopAssetName: desktopName,
+        desktopSha256Url: desktopShaUrl,
+        desktopSha256: desktopShaInline,
+        checksumsUrl: checksumsUrl,
         desktopAssetSize: desktopSize,
         apkSize: apkSize,
         publishedAt: publishedAt,
@@ -207,6 +368,8 @@ class UpdateService {
     } catch (e) {
       debugPrint('UpdateService checkUpdate failed: $e');
       return null;
+    } finally {
+      client.close(force: true);
     }
   }
 
@@ -265,25 +428,33 @@ class UpdateService {
     return isArm64 ? assetIsArm : !assetIsArm;
   }
 
-  /// 下载更新安装包至临时缓存目录
+  /// 下载更新安装包至临时缓存目录（支持严格 TLS 与实时中断清理）。
   Future<File?> downloadPackage(
     String url, {
     required String fileName,
     void Function(int received, int total)? onProgress,
+    UpdateDownloadToken? cancelToken,
+    Directory? tempDirOverride,
   }) async {
+    final client = _createStrictHttpClient();
+    IOSink? sink;
+    File? outFile;
     try {
-      final tempDir = await getTemporaryDirectory();
-      final outFile = File(
-        '${tempDir.path}${Platform.pathSeparator}$fileName',
-      );
+      if (cancelToken?.isCancelled == true) return null;
+      final tempDir = tempDirOverride ?? await getTemporaryDirectory();
+      outFile = File('${tempDir.path}${Platform.pathSeparator}$fileName');
       if (await outFile.exists()) {
         await outFile.delete();
       }
+      cancelToken?._attach(client: client, outFile: outFile);
 
-      final request = await _httpClient.getUrl(Uri.parse(url));
+      final request = await client.getUrl(Uri.parse(url));
       request.headers.set(HttpHeaders.userAgentHeader, 'Helechron');
       final response = await request.close();
 
+      if (cancelToken?.isCancelled == true) {
+        return null;
+      }
       if (response.statusCode != HttpStatus.ok) {
         return null;
       }
@@ -291,33 +462,121 @@ class UpdateService {
       final total = response.contentLength;
       var received = 0;
 
-      final sink = outFile.openWrite();
-      await response.listen((chunk) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (onProgress != null && total > 0) {
-          onProgress(received, total);
+      sink = outFile.openWrite();
+      final completer = Completer<void>();
+      final sub = response.listen(
+        (chunk) {
+          if (cancelToken?.isCancelled == true) {
+            if (!completer.isCompleted) completer.complete();
+            return;
+          }
+          sink?.add(chunk);
+          received += chunk.length;
+          if (onProgress != null && total > 0) {
+            onProgress(received, total);
+          }
+        },
+        onDone: () {
+          if (!completer.isCompleted) completer.complete();
+        },
+        onError: (Object error, StackTrace st) {
+          if (!completer.isCompleted) completer.completeError(error, st);
+        },
+        cancelOnError: true,
+      );
+      cancelToken?._attach(
+        client: client,
+        outFile: outFile,
+        sink: sink,
+        subscription: sub,
+        completer: completer,
+      );
+      await completer.future;
+
+      if (cancelToken?.isCancelled == true) {
+        await sub.cancel();
+        await sink.close();
+        sink = null;
+        if (await outFile.exists()) {
+          await outFile.delete();
         }
-      }).asFuture();
+        return null;
+      }
 
       await sink.flush();
       await sink.close();
+      sink = null;
 
       return outFile;
     } catch (e) {
+      if (cancelToken?.isCancelled == true) {
+        return null;
+      }
       debugPrint('下载更新包失败: $e');
+      if (outFile != null) {
+        try {
+          if (await outFile.exists()) await outFile.delete();
+        } catch (delErr) {
+          debugPrint('清理失败更新包残留出错: $delErr');
+        }
+      }
       return null;
+    } finally {
+      try {
+        await sink?.close();
+      } catch (e) {
+        debugPrint('关闭更新包写入流出错: $e');
+      }
+      client.close(force: true);
     }
+  }
+
+  /// 下载可选校验文件并解析出期望 SHA-256。
+  Future<String?> _resolveExpectedSha256({
+    required String assetName,
+    String? inlineSha256,
+    String? directSha256Url,
+    String? checksumsUrl,
+  }) async {
+    if (inlineSha256 != null && inlineSha256.isNotEmpty) {
+      return inlineSha256;
+    }
+    final candidateUrls = <String>[
+      if (directSha256Url != null && directSha256Url.isNotEmpty)
+        directSha256Url,
+      if (checksumsUrl != null && checksumsUrl.isNotEmpty) checksumsUrl,
+    ];
+    for (final url in candidateUrls) {
+      final client = _createStrictHttpClient(
+        timeout: const Duration(seconds: 10),
+      );
+      try {
+        final req = await client.getUrl(Uri.parse(url));
+        req.headers.set(HttpHeaders.userAgentHeader, 'Helechron');
+        final res = await req.close().timeout(const Duration(seconds: 10));
+        if (res.statusCode != HttpStatus.ok) continue;
+        final text = await res.transform(utf8.decoder).join();
+        final parsed = extractExpectedSha256(text, assetName);
+        if (parsed != null) return parsed;
+      } catch (e) {
+        debugPrint('拉取校验文件失败 ($url): $e');
+      } finally {
+        client.close(force: true);
+      }
+    }
+    return null;
   }
 
   /// 下载 APK 文件至应用临时缓存区
   Future<File?> downloadApk(
     String url, {
     void Function(int received, int total)? onProgress,
+    UpdateDownloadToken? cancelToken,
   }) => downloadPackage(
     url,
     fileName: 'Helechron_update.apk',
     onProgress: onProgress,
+    cancelToken: cancelToken,
   );
 
   /// 调用 Android 系统包安装器执行 APK 安装
@@ -455,6 +714,8 @@ class UpdateService {
     final receivedBytes = 0.obs;
     final totalBytes = (release.apkSize ?? 0).obs;
     final isDone = false.obs;
+    final token = UpdateDownloadToken();
+    var dialogOpen = true;
 
     showAelDialog<void>(
       context: context,
@@ -475,7 +736,7 @@ class UpdateService {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  isDone.value ? '下载完成' : '正在下载更新包...',
+                  isDone.value ? '正在校验安装包...' : '正在下载更新包...',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 14,
@@ -500,45 +761,74 @@ class UpdateService {
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 12.5, color: colors.textSecondary),
                 ),
-                if (isDone.value) ...[
-                  const SizedBox(height: AelSpacing.sm),
-                  Text(
-                    '正在启动系统安装程序，请按提示完成安装...',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: colors.textSecondary,
-                    ),
-                  ),
-                ],
               ],
             );
           },
         );
       }),
       actions: [
-        const AelDialogAction<void>(
+        AelDialogAction<void>(
           label: '取消',
           variant: AelButtonVariant.tonal,
+          onPressed: () {
+            dialogOpen = false;
+            unawaited(token.cancel());
+          },
         ),
       ],
-    );
+    ).whenComplete(() {
+      dialogOpen = false;
+    });
 
     downloadApk(
       apkUrl,
+      cancelToken: token,
       onProgress: (received, total) {
         receivedBytes.value = received;
         totalBytes.value = total;
       },
     ).then((apkFile) async {
+      if (token.isCancelled) return;
       isDone.value = true;
-      if (context.mounted) {
+
+      if (apkFile != null && await apkFile.exists()) {
+        final expectedSha = await _resolveExpectedSha256(
+          assetName: release.apkAssetName ?? 'Helechron_update.apk',
+          inlineSha256: release.apkSha256,
+          directSha256Url: release.apkSha256Url,
+          checksumsUrl: release.checksumsUrl,
+        );
+        if (token.isCancelled) return;
+        if (expectedSha != null) {
+          final verified = await verifyFileSha256(apkFile, expectedSha);
+          if (!verified) {
+            try {
+              await apkFile.delete();
+            } catch (e) {
+              debugPrint('删除校验失败的 APK 异常: $e');
+            }
+            if (dialogOpen && context.mounted) {
+              Navigator.of(context, rootNavigator: true).pop();
+            }
+            if (context.mounted) {
+              showAelAlertDialog(
+                context: context,
+                title: '安装包校验失败',
+                message: '下载的安装包 SHA-256 与官方发布信息不一致，已自动删除以确保安全。请稍后重试或前往 GitHub 下载。',
+                isDestructive: true,
+              );
+            }
+            return;
+          }
+        }
+      }
+
+      if (dialogOpen && context.mounted) {
         Navigator.of(context, rootNavigator: true).pop();
       }
       if (apkFile != null && await apkFile.exists()) {
         final ok = await installApk(apkFile.path);
         if (!ok && context.mounted) {
-          // 若直接安装调起失败，提示手动打开或通过系统打开方式安装
           showAelDialog<void>(
             context: context,
             title: '安装提示',
@@ -594,6 +884,8 @@ class UpdateService {
         release.desktopAssetName ?? 'Helechron_${release.cleanVersion}_setup.exe';
     final receivedBytes = 0.obs;
     final totalBytes = (release.desktopAssetSize ?? 0).obs;
+    final token = UpdateDownloadToken();
+    var dialogOpen = true;
 
     showAelDialog<void>(
       context: context,
@@ -639,20 +931,70 @@ class UpdateService {
           },
         );
       }),
-      actions: const [
-        AelDialogAction<void>(label: '后台下载', variant: AelButtonVariant.tonal),
+      actions: [
+        AelDialogAction<void>(
+          label: '取消下载',
+          variant: AelButtonVariant.tonal,
+          onPressed: () {
+            dialogOpen = false;
+            unawaited(token.cancel());
+          },
+        ),
+        AelDialogAction<void>(
+          label: '后台下载',
+          variant: AelButtonVariant.primary,
+          onPressed: () {
+            dialogOpen = false;
+          },
+        ),
       ],
-    );
+    ).whenComplete(() {
+      dialogOpen = false;
+    });
 
     downloadPackage(
       url,
       fileName: fileName,
+      cancelToken: token,
       onProgress: (r, t) {
         receivedBytes.value = r;
         totalBytes.value = t;
       },
     ).then((pkgFile) async {
-      if (context.mounted) {
+      if (token.isCancelled) return;
+      if (pkgFile != null && await pkgFile.exists()) {
+        final expectedSha = await _resolveExpectedSha256(
+          assetName: fileName,
+          inlineSha256: release.desktopSha256,
+          directSha256Url: release.desktopSha256Url,
+          checksumsUrl: release.checksumsUrl,
+        );
+        if (token.isCancelled) return;
+        if (expectedSha != null) {
+          final verified = await verifyFileSha256(pkgFile, expectedSha);
+          if (!verified) {
+            try {
+              await pkgFile.delete();
+            } catch (e) {
+              debugPrint('删除校验失败的桌面更新包异常: $e');
+            }
+            if (dialogOpen && context.mounted) {
+              Navigator.of(context, rootNavigator: true).pop();
+            }
+            if (context.mounted) {
+              showAelAlertDialog(
+                context: context,
+                title: '安装包校验失败',
+                message: '下载的桌面更新包 SHA-256 与官方发布信息不一致，已自动删除以确保安全。请稍后重试或前往 GitHub 下载。',
+                isDestructive: true,
+              );
+            }
+            return;
+          }
+        }
+      }
+
+      if (dialogOpen && context.mounted) {
         Navigator.of(context, rootNavigator: true).pop();
       }
       if (pkgFile != null && await pkgFile.exists()) {

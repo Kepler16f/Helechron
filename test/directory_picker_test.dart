@@ -5,6 +5,7 @@ import 'package:celechron/http/zjuServices/courses.dart';
 import 'package:celechron/services/file_download_share_helper.dart';
 import 'package:celechron/services/mobile_native_service.dart';
 import 'package:celechron/services/ohos_native_service.dart';
+import 'package:celechron/utils/platform_features.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,6 +22,7 @@ void main() {
         .setMockMethodCallHandler(mobileChannel, null);
     OhosNativeService.instance.lastFilePickError = null;
     MobileNativeService.instance.lastFilePickError = null;
+    PlatformFeatures.debugOverride = null;
   });
 
   group('Courses directory write & fallback', () {
@@ -126,6 +128,7 @@ void main() {
   group('Native directory picker channels', () {
     test('OhosNativeService pickDirectory & copyFileToDirectory clear errors and pass args',
         () async {
+      PlatformFeatures.debugOverride = DebugPlatformOverride.ohos;
       OhosNativeService.instance.lastFilePickError = 'stale error';
       final calls = <MethodCall>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -186,6 +189,7 @@ void main() {
     test(
       'saveTempFileAndPrepareShare delegates external dir to copyFileToDirectory without re-invoking pickDirectory',
       () async {
+        PlatformFeatures.debugOverride = DebugPlatformOverride.ohos;
         final calls = <MethodCall>[];
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(ohosChannel, (call) async {

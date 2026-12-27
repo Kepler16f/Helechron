@@ -1001,7 +1001,7 @@ class _ECardBillPageState extends State<ECardBillPage> {
                               horizontal: 16,
                               vertical: 6,
                             ),
-                            minSize: 32,
+                            minimumSize: const Size.square(32),
                             onPressed: () => _loadMonthData(reset: true),
                             child: Text(
                               '刷新重试',

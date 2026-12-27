@@ -15,12 +15,21 @@ import android.os.Looper
 import android.os.StrictMode
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.File
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -151,10 +160,24 @@ class MainActivity : FlutterActivity() {
             .ifEmpty { "shared_attachment_${index + 1}" }
     }
 
+    private fun pruneStaleDirectorySlots(baseDir: File, maxAgeMs: Long = 24L * 60L * 60L * 1000L) {
+        if (!baseDir.exists()) return
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        baseDir.listFiles()?.forEach { child ->
+            if (child.lastModified() in 1 until cutoff) {
+                try {
+                    child.deleteRecursively()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     private fun stageIncomingSharedUris(uris: List<Uri>) {
         Thread {
             val stagedBatch = ArrayList<Map<String, Any>>()
             val baseDir = File(context.cacheDir, "shared_homework")
+            pruneStaleDirectorySlots(baseDir)
             val ts = System.currentTimeMillis()
             uris.take(20).forEachIndexed { idx, uri ->
                 try {
@@ -252,6 +275,9 @@ class MainActivity : FlutterActivity() {
                         pendingSharedFiles.clear()
                     }
                     result.success(drained)
+                }
+                "getOrCreateVaultKey" -> {
+                    result.success(getOrCreateVaultKey())
                 }
                 "openFileWithSystem" -> {
                     val filePath = call.argument<String>("filePath") ?: ""
@@ -966,6 +992,62 @@ class MainActivity : FlutterActivity() {
             true
         } catch (e: Exception) {
             false
+        }
+    }
+
+    private fun getOrCreateAndroidKeyStoreMasterKey(alias: String): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = keyStore.getKey(alias, null)
+        if (existing is SecretKey) return existing
+
+        val keyGenerator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore"
+        )
+        val spec = KeyGenParameterSpec.Builder(
+            alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setKeySize(256)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build()
+        keyGenerator.init(spec)
+        return keyGenerator.generateKey()
+    }
+
+    private fun getOrCreateVaultKey(): String? {
+        return try {
+            val vaultPrefs = getSharedPreferences("HelechronVaultPrefs", Context.MODE_PRIVATE)
+            val prefKey = "wrapped_vault_key_v1"
+            val alias = "helechron_vault_master_key"
+            val masterKey = getOrCreateAndroidKeyStoreMasterKey(alias)
+            val wrapped = vaultPrefs.getString(prefKey, null)
+            if (!wrapped.isNullOrBlank()) {
+                val parts = wrapped.split(":")
+                if (parts.size == 2) {
+                    val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+                    val cipherBytes = Base64.decode(parts[1], Base64.NO_WRAP)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, masterKey, GCMParameterSpec(128, iv))
+                    val raw = cipher.doFinal(cipherBytes)
+                    if (raw.size == 32) {
+                        return Base64.encodeToString(raw, Base64.NO_WRAP)
+                    }
+                }
+            }
+
+            val freshKey = ByteArray(32)
+            SecureRandom().nextBytes(freshKey)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, masterKey)
+            val encrypted = cipher.doFinal(freshKey)
+            val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val cipherB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            vaultPrefs.edit().putString(prefKey, "$ivB64:$cipherB64").commit()
+            Base64.encodeToString(freshKey, Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
         }
     }
 }

@@ -2,9 +2,9 @@ name: Build HarmonyOS HAP
 
 on:
   push:
-    branches: [main, master, dev, neo]
+    branches: [main]
   pull_request:
-    branches: [main, master, dev, neo]
+    branches: [main]
   workflow_dispatch:
 
 jobs:
@@ -123,5 +123,5 @@ jobs:
           name: Helechron_${{ steps.get_version.outputs.version }}_unsigned.hap
           path: build/ohos/Helechron_*_unsigned.hap
           archive: false
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error

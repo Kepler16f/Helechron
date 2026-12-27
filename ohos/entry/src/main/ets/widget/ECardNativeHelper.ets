@@ -6,6 +6,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import preferences from '@ohos.data.preferences';
 import hilog from '@ohos.hilog';
+import { HuksVaultHelper } from './HuksVaultHelper';
 
 const DOMAIN = 0x0000;
 const TAG = 'HelechronECardNative';
@@ -99,9 +100,31 @@ export class ECardNativeHelper {
     let auth: string = (prefs.getSync('synjonesAuth', '') as string) || '';
     let account: string = (prefs.getSync('eCardAccount', '') as string) || '';
     let username: string = (prefs.getSync('zjuUsername', '') as string) || '';
-    let password: string = (prefs.getSync('zjuPassword', '') as string) || '';
+    let password: string = '';
+    const encPassword: string = (prefs.getSync('zjuPasswordEnc', '') as string) || '';
+    if (encPassword.length > 0) {
+      try {
+        password = await HuksVaultHelper.decryptString(encPassword);
+      } catch (e) {
+        hilog.warn(DOMAIN, TAG, `decrypt zjuPasswordEnc failed: ${JSON.stringify(e)}`);
+      }
+    }
+    if (password.length === 0) {
+      const legacyPlain: string = (prefs.getSync('zjuPassword', '') as string) || '';
+      if (legacyPlain.length > 0) {
+        password = legacyPlain;
+        try {
+          const encrypted = await HuksVaultHelper.encryptString(legacyPlain);
+          prefs.putSync('zjuPasswordEnc', encrypted);
+          prefs.deleteSync('zjuPassword');
+          prefs.flush();
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, `migrate legacy zjuPassword failed: ${JSON.stringify(e)}`);
+        }
+      }
+    }
 
-    // 若 preferences 中尚未同步学号密码（例如刚升级完尚未打开主界面），尝试从 Hive 安全存储文件中兜底提取
+    // 若 preferences 中尚未同步学号密码（例如刚升级完尚未打开主界面），尝试从历史 Hive 明文文件中兜底提取并立即 HUKS 加密迁移
     if (username.length === 0 || password.length === 0) {
       const hiveCreds = ECardNativeHelper.tryExtractCredentialsFromHive(context);
       if (hiveCreds[0].length > 0 && hiveCreds[1].length > 0) {
@@ -109,9 +132,13 @@ export class ECardNativeHelper {
         password = hiveCreds[1];
         try {
           prefs.putSync('zjuUsername', username);
-          prefs.putSync('zjuPassword', password);
+          const encrypted = await HuksVaultHelper.encryptString(password);
+          prefs.putSync('zjuPasswordEnc', encrypted);
+          prefs.deleteSync('zjuPassword');
           prefs.flush();
-        } catch (e) {}
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, `encrypt migrated hive password failed: ${JSON.stringify(e)}`);
+        }
       }
       if (auth.length === 0 && hiveCreds[2].length > 0) {
         auth = hiveCreds[2];

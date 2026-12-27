@@ -973,6 +973,8 @@ class FileDownloadShareHelper {
     }
 
     try {
+      // 保留 Share.shareXFiles 以兼容 HarmonyOS 的 openharmony-sig share_plus 7.2.0
+      // ignore: deprecated_member_use
       final res = await Share.shareXFiles(
         existing,
         subject: normalizedSubject,

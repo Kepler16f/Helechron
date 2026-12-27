@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import Security
 import AVKit
 import AVFoundation
 import SafariServices
@@ -117,6 +118,9 @@ private final class ZhiyunAVPlayerViewController: AVPlayerViewController {
         let files = self?.pendingSharedFiles ?? []
         self?.pendingSharedFiles.removeAll()
         result(files)
+
+      case "getOrCreateVaultKey":
+        result(self?.getOrCreateVaultKey())
 
       case "openFileWithSystem":
         if let args = call.arguments as? [String: Any],
@@ -592,12 +596,76 @@ private final class ZhiyunAVPlayerViewController: AVPlayerViewController {
     }
   }
 
+  private func getOrCreateVaultKey() -> String? {
+    let service = "top.celechron.aelechron.vault"
+    let account = "hive_vault_key_v1"
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne
+    ]
+    var item: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    if status == errSecSuccess, let data = item as? Data, data.count == 32 {
+      return data.base64EncodedString()
+    }
+
+    var keyBytes = [UInt8](repeating: 0, count: 32)
+    let rndStatus = SecRandomCopyBytes(kSecRandomDefault, keyBytes.count, &keyBytes)
+    guard rndStatus == errSecSuccess else {
+      return nil
+    }
+    let keyData = Data(keyBytes)
+
+    let deleteQuery: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account
+    ]
+    SecItemDelete(deleteQuery as CFDictionary)
+
+    let addQuery: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+      kSecValueData as String: keyData,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    ]
+    let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+    if addStatus == errSecSuccess {
+      return keyData.base64EncodedString()
+    }
+    return nil
+  }
+
+  private func pruneStaleDirectorySlots(baseDir: URL, maxAgeSeconds: TimeInterval = 24 * 60 * 60) {
+    let fm = FileManager.default
+    let cutoff = Date().addingTimeInterval(-maxAgeSeconds)
+    guard let entries = try? fm.contentsOfDirectory(
+      at: baseDir,
+      includingPropertiesForKeys: [.contentModificationDateKey],
+      options: []
+    ) else {
+      return
+    }
+    for entry in entries {
+      if let attrs = try? entry.resourceValues(forKeys: [.contentModificationDateKey]),
+         let modified = attrs.contentModificationDate,
+         modified < cutoff {
+        try? fm.removeItem(at: entry)
+      }
+    }
+  }
+
   func handleIncomingFileUrls(_ urls: [URL]) {
     let now = Date().timeIntervalSince1970
     recentSharedUrlTimestamps = recentSharedUrlTimestamps.filter { now - $0.value < 2.5 }
 
     let baseDir = FileManager.default.temporaryDirectory.appendingPathComponent("shared_homework", isDirectory: true)
     try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+    pruneStaleDirectorySlots(baseDir: baseDir)
 
     var addedCount = 0
     for (idx, url) in urls.enumerated() where url.isFileURL {

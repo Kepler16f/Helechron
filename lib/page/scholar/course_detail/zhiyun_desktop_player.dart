@@ -4,8 +4,6 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart'
     show
-        Colors,
-        Icons,
         Material,
         RoundSliderOverlayShape,
         RoundSliderThumbShape,
@@ -579,17 +577,21 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
 
     if (widget.preferWeb) {
       return Container(
-        color: Colors.black,
+        color: AelMediaOverlayTokens.surface,
         alignment: Alignment.center,
         padding: const EdgeInsets.all(AelSpacing.lg),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(AelIcons.video, size: 28, color: Colors.white70),
+            const Icon(
+              AelIcons.video,
+              size: 28,
+              color: AelMediaOverlayTokens.fgMuted,
+            ),
             const SizedBox(height: AelSpacing.sm),
             const Text(
               '该课节需通过智云课堂网页端播放',
-              style: TextStyle(color: Colors.white, fontSize: 14),
+              style: TextStyle(color: AelMediaOverlayTokens.fg, fontSize: 14),
             ),
             const SizedBox(height: AelSpacing.md),
             AelButton(
@@ -632,7 +634,7 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
           onHover: (_) => _bumpControlsAutoHide(),
           onEnter: (_) => _bumpControlsAutoHide(),
           child: Container(
-            color: Colors.black,
+            color: AelMediaOverlayTokens.surface,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -645,23 +647,23 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
                   onDoubleTap: () =>
                       _openExpandedPlayer(context, systemFullScreen: true),
                   child: _expandedPlayerOpen
-                      ? const ColoredBox(color: Colors.black)
+                      ? const ColoredBox(color: AelMediaOverlayTokens.surface)
                       : Video(
                           controller: _videoController,
                           controls: NoVideoControls,
-                          fill: Colors.black,
+                          fill: AelMediaOverlayTokens.surface,
                         ),
                 ),
                 if (_buffering && _errorText == null)
                   const Center(
                     child: CupertinoActivityIndicator(
                       radius: 14,
-                      color: Colors.white,
+                      color: AelMediaOverlayTokens.fg,
                     ),
                   ),
                 if (_errorText != null)
                   Container(
-                    color: Colors.black87,
+                    color: AelMediaOverlayTokens.scrim,
                     alignment: Alignment.center,
                     padding: const EdgeInsets.all(AelSpacing.lg),
                     child: Column(
@@ -669,14 +671,14 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
                       children: [
                         const Icon(
                           AelIcons.warning,
-                          color: Colors.amber,
+                          color: AelMediaOverlayTokens.warningIcon,
                           size: 26,
                         ),
                         const SizedBox(height: AelSpacing.sm),
                         const Text(
                           '流媒体加载失败，可重试或使用浏览器打开',
                           style: TextStyle(
-                            color: Colors.white,
+                            color: AelMediaOverlayTokens.fg,
                             fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                           ),
@@ -688,7 +690,7 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            color: Colors.white70,
+                            color: AelMediaOverlayTokens.fgMuted,
                             fontSize: 11.5,
                           ),
                           textAlign: TextAlign.center,
@@ -734,7 +736,10 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Colors.transparent, Colors.black87],
+                            colors: [
+                              AelMediaOverlayTokens.transparent,
+                              AelMediaOverlayTokens.scrim,
+                            ],
                           ),
                         ),
                         child: Column(
@@ -756,8 +761,8 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
                               children: [
                                 _PlayerIconBtn(
                                   icon: _player.state.playing
-                                      ? CupertinoIcons.pause_fill
-                                      : CupertinoIcons.play_fill,
+                                      ? AelIcons.pause
+                                      : AelIcons.play,
                                   tooltip: _player.state.playing ? '暂停' : '播放',
                                   onTap: _togglePlayPause,
                                 ),
@@ -793,14 +798,14 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
                                   ),
                                 _PlayerIconBtn(
                                   icon: _muted
-                                      ? CupertinoIcons.volume_off
-                                      : CupertinoIcons.volume_up,
+                                      ? AelIcons.volumeOff
+                                      : AelIcons.volumeOn,
                                   tooltip: _muted ? '取消静音' : '静音',
                                   onTap: _toggleMute,
                                 ),
                                 const SizedBox(width: 4),
                                 _PlayerIconBtn(
-                                  icon: Icons.fit_screen_rounded,
+                                  icon: AelIcons.windowFullscreen,
                                   tooltip: '窗口全屏',
                                   onTap: () => _openExpandedPlayer(
                                     context,
@@ -809,7 +814,7 @@ class _ZhiyunDesktopPlayerState extends State<ZhiyunDesktopPlayer> {
                                 ),
                                 const SizedBox(width: 4),
                                 _PlayerIconBtn(
-                                  icon: Icons.fullscreen_rounded,
+                                  icon: AelIcons.fullscreen,
                                   tooltip: '全屏',
                                   onTap: () => _openExpandedPlayer(
                                     context,
@@ -993,7 +998,7 @@ class _ZhiyunDesktopFullscreenPageState
       child: Focus(
         autofocus: true,
         child: CupertinoPageScaffold(
-          backgroundColor: Colors.black,
+          backgroundColor: AelMediaOverlayTokens.surface,
           child: MouseRegion(
             onHover: (_) => _bumpControlsAutoHide(),
             onEnter: (_) => _bumpControlsAutoHide(),
@@ -1010,7 +1015,7 @@ class _ZhiyunDesktopFullscreenPageState
                   child: Video(
                     controller: widget.videoController,
                     controls: NoVideoControls,
-                    fill: Colors.black,
+                    fill: AelMediaOverlayTokens.surface,
                   ),
                 ),
                 Positioned(
@@ -1028,13 +1033,16 @@ class _ZhiyunDesktopFullscreenPageState
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Colors.black87, Colors.transparent],
+                            colors: [
+                              AelMediaOverlayTokens.scrim,
+                              AelMediaOverlayTokens.transparent,
+                            ],
                           ),
                         ),
                         child: Row(
                           children: [
                             _PlayerIconBtn(
-                              icon: CupertinoIcons.back,
+                              icon: AelIcons.back,
                               tooltip: '返回 (Esc)',
                               onTap: () => unawaited(_exitToInline()),
                             ),
@@ -1045,7 +1053,7 @@ class _ZhiyunDesktopFullscreenPageState
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  color: Colors.white,
+                                  color: AelMediaOverlayTokens.fg,
                                   fontSize: 15,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -1072,7 +1080,7 @@ class _ZhiyunDesktopFullscreenPageState
                           vertical: 8,
                         ),
                         decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.72),
+                          color: AelMediaOverlayTokens.pillBg,
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: Column(
@@ -1097,8 +1105,8 @@ class _ZhiyunDesktopFullscreenPageState
                               children: [
                                 _PlayerIconBtn(
                                   icon: widget.player.state.playing
-                                      ? CupertinoIcons.pause_fill
-                                      : CupertinoIcons.play_fill,
+                                      ? AelIcons.pause
+                                      : AelIcons.play,
                                   tooltip: widget.player.state.playing
                                       ? '暂停'
                                       : '播放',
@@ -1147,8 +1155,8 @@ class _ZhiyunDesktopFullscreenPageState
                                   ),
                                 _PlayerIconBtn(
                                   icon: muted
-                                      ? CupertinoIcons.volume_off
-                                      : CupertinoIcons.volume_up,
+                                      ? AelIcons.volumeOff
+                                      : AelIcons.volumeOn,
                                   tooltip: muted ? '取消静音' : '静音',
                                   onTap: () {
                                     widget.onToggleMute();
@@ -1158,7 +1166,7 @@ class _ZhiyunDesktopFullscreenPageState
                                 ),
                                 const SizedBox(width: 6),
                                 _PlayerIconBtn(
-                                  icon: Icons.fit_screen_rounded,
+                                  icon: AelIcons.windowFullscreen,
                                   active: !_isSystemFullScreen,
                                   tooltip: _isSystemFullScreen
                                       ? '切换为窗口全屏'
@@ -1169,8 +1177,8 @@ class _ZhiyunDesktopFullscreenPageState
                                 const SizedBox(width: 6),
                                 _PlayerIconBtn(
                                   icon: _isSystemFullScreen
-                                      ? Icons.fullscreen_exit_rounded
-                                      : Icons.fullscreen_rounded,
+                                      ? AelIcons.fullscreenExit
+                                      : AelIcons.fullscreen,
                                   active: _isSystemFullScreen,
                                   tooltip: _isSystemFullScreen ? '退出全屏' : '全屏',
                                   onTap: () =>
@@ -1244,7 +1252,7 @@ class _DesktopProgressSlider extends StatelessWidget {
             draggingSeconds.value ??
             (pos.inMilliseconds / 1000.0).clamp(0.0, totalSec);
         return Material(
-          color: Colors.transparent,
+          color: AelMediaOverlayTokens.transparent,
           child: SliderTheme(
             data: SliderThemeData(
               trackHeight: trackHeight,
@@ -1255,8 +1263,8 @@ class _DesktopProgressSlider extends StatelessWidget {
                 overlayRadius: overlayRadius,
               ),
               activeTrackColor: activeColor,
-              inactiveTrackColor: Colors.white24,
-              thumbColor: Colors.white,
+              inactiveTrackColor: AelMediaOverlayTokens.trackInactive,
+              thumbColor: AelMediaOverlayTokens.fg,
             ),
             child: Slider(
               value: currentSec.clamp(0.0, totalSec),
@@ -1297,7 +1305,7 @@ class _DesktopTimeLabel extends StatelessWidget {
     if (isLive) {
       return Text(
         '直播中',
-        style: TextStyle(color: Colors.white, fontSize: fontSize),
+        style: TextStyle(color: AelMediaOverlayTokens.fg, fontSize: fontSize),
       );
     }
     return ListenableBuilder(
@@ -1315,7 +1323,7 @@ class _DesktopTimeLabel extends StatelessWidget {
         return Text(
           '${_formatDesktopDuration(cur)} / ${_formatDesktopDuration(dur)}',
           style: TextStyle(
-            color: Colors.white,
+            color: AelMediaOverlayTokens.fg,
             fontSize: fontSize,
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
@@ -1354,10 +1362,10 @@ class _PlayerIconBtn extends StatelessWidget {
             decoration: BoxDecoration(
               color: active
                   ? accent.withValues(alpha: 0.85)
-                  : Colors.white.withValues(alpha: 0.14),
+                  : AelMediaOverlayTokens.controlBg,
               borderRadius: BorderRadius.circular(8),
             ),
-            child: Icon(icon, color: Colors.white, size: 17),
+            child: Icon(icon, color: AelMediaOverlayTokens.fg, size: 17),
           ),
         ),
       ),
@@ -1380,13 +1388,13 @@ class _PlayerPillBtn extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.16),
+            color: AelMediaOverlayTokens.controlBorder,
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
             label,
             style: const TextStyle(
-              color: Colors.white,
+              color: AelMediaOverlayTokens.fg,
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
             ),

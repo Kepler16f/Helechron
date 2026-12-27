@@ -2,9 +2,9 @@ name: Build Helechron Desktop
 
 on:
   push:
-    branches: [main, master, dev, neo]
+    branches: [main]
   pull_request:
-    branches: [main, master, dev, neo]
+    branches: [main]
   workflow_dispatch:
     inputs:
       build_all_desktop:
@@ -86,7 +86,7 @@ jobs:
           name: Helechron_${{ steps.get_version.outputs.version }}_windows_arm64_setup.exe
           path: build/dist/Helechron_*_windows_arm64_setup.exe
           archive: false
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
 
       - name: Upload Windows ARM64 Portable ZIP Artifact
@@ -95,7 +95,7 @@ jobs:
           name: Helechron_${{ steps.get_version.outputs.version }}_windows_arm64_portable.zip
           path: build/dist/Helechron_*_windows_arm64_portable.zip
           archive: false
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
 
   windows-x64:
@@ -147,7 +147,7 @@ jobs:
           name: Helechron_${{ steps.get_version.outputs.version }}_windows_x64_setup.exe
           path: build/dist/Helechron_*_windows_x64_setup.exe
           archive: false
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
 
   macos-universal:
@@ -196,7 +196,7 @@ jobs:
           name: Helechron_${{ steps.get_version.outputs.version }}_macos_universal.dmg
           path: build/dist/Helechron_*_macos_universal.dmg
           archive: false
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
 
   linux:
@@ -258,5 +258,5 @@ jobs:
           name: Helechron_${{ steps.get_version.outputs.version }}_linux_${{ matrix.arch }}.tar.gz
           path: build/dist/Helechron_*_linux_*.tar.gz
           archive: false
-          retention-days: 30
+          retention-days: 7
           if-no-files-found: error
