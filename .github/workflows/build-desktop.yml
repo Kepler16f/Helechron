@@ -220,12 +220,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsecret-1-dev libnotify-dev libayatana-appindicator3-dev libmpv-dev mpv
 
-      - name: Set up Flutter
+      - name: Set up Flutter (Linux x64)
+        if: matrix.arch == 'x64'
         uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.47.x"
           channel: stable
           cache: true
+
+      - name: Set up Flutter (Linux arm64)
+        if: matrix.arch == 'arm64'
+        run: |
+          FLUTTER_DIR="$RUNNER_TEMP/flutter"
+          git clone --branch 3.47.9 --depth 1 https://github.com/flutter/flutter.git "$FLUTTER_DIR"
+          git config --global --add safe.directory "$FLUTTER_DIR"
+          echo "$FLUTTER_DIR/bin" >> "$GITHUB_PATH"
+          export PATH="$FLUTTER_DIR/bin:$PATH"
+          flutter --version
+          flutter precache --linux
 
       - name: Enable Linux desktop
         run: flutter config --enable-linux-desktop
