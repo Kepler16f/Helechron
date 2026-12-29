@@ -4,20 +4,21 @@ on:
   workflow_dispatch:
     inputs:
       macos_runner:
-        description: "macOS runner 标签（遇 arm64 拥塞时可切换 Intel 池）"
+        description: "macOS runner 标签（参考 PiliPlus 默认 macos-26；拥塞时可切换其他池）"
         required: false
-        default: macos-latest
+        default: macos-26
         type: choice
         options:
-          - macos-latest
-          - macos-15-intel
+          - macos-26
           - macos-26-intel
           - macos-15
+          - macos-15-intel
+          - macos-latest
 
 jobs:
   ios:
     name: iOS IPA (unsigned)
-    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -39,13 +40,18 @@ jobs:
           echo "version=${VERSION:-dev}" >> "$GITHUB_OUTPUT"
 
       - name: Build iOS (no codesign)
-        run: flutter build ios --release --no-codesign
+        run: flutter build ios --release --no-codesign --no-pub
         timeout-minutes: 60
 
       - name: Package unsigned IPA
         run: |
           mkdir -p build/dist/Payload
           cp -R build/ios/iphoneos/Runner.app build/dist/Payload/
+          # 参考 PiliPlus：对嵌入框架做 ad-hoc 签名以提升 AltSign / 侧载兼容性
+          if [ -d "build/dist/Payload/Runner.app/Frameworks" ]; then
+            find build/dist/Payload/Runner.app/Frameworks -type d -name "*.framework" \
+              -exec codesign --force --sign - --preserve-metadata=identifier,entitlements {} \;
+          fi
           cd build/dist
           zip -qr "Helechron_${{ steps.get_version.outputs.version }}_ios_unsigned.ipa" Payload
           rm -rf Payload

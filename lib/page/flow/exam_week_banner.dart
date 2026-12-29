@@ -62,16 +62,268 @@ class ExamWeekBanner extends StatelessWidget {
         at,
       );
       if (exams.isEmpty) return const SizedBox.shrink();
-      return _buildBanner(context, exams, at);
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = AelResponsive.isWideBody(constraints.maxWidth);
+          return _buildBanner(context, exams, at, isWide: isWide);
+        },
+      );
     });
   }
 
-  Widget _buildBanner(BuildContext context, List<Exam> exams, DateTime at) {
+  Widget _buildHeroExamInfo(
+    BuildContext context,
+    Exam next,
+    DateTime at, {
+    required bool inProgress,
+    required Color accent,
+  }) {
+    final colors = AelTheme.colorsOf(context);
+    return Row(
+      children: [
+        AelIconBadge(
+          icon: AelIcons.award,
+          style: AelIconBadgeStyle.cookie,
+          backgroundColor: inProgress
+              ? colors.errorContainer
+              : colors.warningContainer,
+          iconColor: inProgress
+              ? colors.onErrorContainer
+              : colors.onWarningContainer,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                next.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: colors.textPrimary,
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                countdownText(next, at),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildStatTiles(
+    Exam next, {
+    required Color accent,
+    required EdgeInsetsGeometry tilePadding,
+  }) {
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: AelStatTile(
+              icon: AelIcons.location,
+              iconColor: accent,
+              label: '考场',
+              value: next.location?.isNotEmpty == true ? next.location! : '待公布',
+              valueFontSize: 15,
+              valueMaxLines: 2,
+              subtitle: next.chineseTime,
+              padding: tilePadding,
+            ),
+          ),
+          const SizedBox(width: AelSpacing.sm),
+          Expanded(
+            child: AelStatTile(
+              icon: AelIcons.exam,
+              iconColor: accent,
+              label: '座位号',
+              value: next.seat?.isNotEmpty == true ? next.seat! : '未分配',
+              valueFontSize: 18,
+              subtitle: '携带证件与文具',
+              padding: tilePadding,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOtherExamRows(
+    BuildContext context,
+    List<Exam> others, {
+    bool showHeader = false,
+  }) {
+    final colors = AelTheme.colorsOf(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showHeader) ...[
+          Text(
+            '后续考试（${others.length}）',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: colors.textSecondary,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+        ],
+        for (int i = 0; i < others.length; i++) ...[
+          if (i > 0) const SizedBox(height: 6),
+          AelListRow(
+            title: others[i].name,
+            trailing: Text(
+              others[i].chineseDate,
+              style: TextStyle(
+                color: colors.textSecondary,
+                fontSize: 12.5,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+            showChevron: false,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildBanner(
+    BuildContext context,
+    List<Exam> exams,
+    DateTime at, {
+    required bool isWide,
+  }) {
     final colors = AelTheme.colorsOf(context);
     final next = exams.first;
     final inProgress = !next.time[0].isAfter(at);
     final accent = inProgress ? colors.error : colors.warning;
     final others = exams.skip(1).take(_maxListed).toList();
+
+    final Widget body;
+    if (isWide) {
+      const compactTilePadding = EdgeInsets.symmetric(
+        horizontal: 12,
+        vertical: 10,
+      );
+      if (others.isEmpty) {
+        body = IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                flex: 46,
+                child: _buildHeroExamInfo(
+                  context,
+                  next,
+                  at,
+                  inProgress: inProgress,
+                  accent: accent,
+                ),
+              ),
+              const SizedBox(width: AelSpacing.lg),
+              Container(
+                width: 0.5,
+                color: colors.divider.withValues(alpha: 0.6),
+              ),
+              const SizedBox(width: AelSpacing.lg),
+              Expanded(
+                flex: 54,
+                child: _buildStatTiles(
+                  next,
+                  accent: accent,
+                  tilePadding: compactTilePadding,
+                ),
+              ),
+            ],
+          ),
+        );
+      } else {
+        body = IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                flex: 46,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    _buildHeroExamInfo(
+                      context,
+                      next,
+                      at,
+                      inProgress: inProgress,
+                      accent: accent,
+                    ),
+                    const SizedBox(height: AelSpacing.md),
+                    _buildStatTiles(
+                      next,
+                      accent: accent,
+                      tilePadding: compactTilePadding,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AelSpacing.lg),
+              Container(
+                width: 0.5,
+                color: colors.divider.withValues(alpha: 0.6),
+              ),
+              const SizedBox(width: AelSpacing.lg),
+              Expanded(
+                flex: 54,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: _buildOtherExamRows(context, others, showHeader: true),
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+    } else {
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildHeroExamInfo(
+            context,
+            next,
+            at,
+            inProgress: inProgress,
+            accent: accent,
+          ),
+          const SizedBox(height: AelSpacing.md),
+          _buildStatTiles(
+            next,
+            accent: accent,
+            tilePadding: const EdgeInsets.all(14),
+          ),
+          if (others.isNotEmpty) ...[
+            const SizedBox(height: AelSpacing.md),
+            _buildOtherExamRows(context, others),
+          ],
+        ],
+      );
+    }
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(
@@ -83,107 +335,14 @@ class ExamWeekBanner extends StatelessWidget {
       child: AelSectionCard(
         icon: AelIcons.exam,
         title: '考试周',
+        padding: isWide
+            ? const EdgeInsets.symmetric(horizontal: AelSpacing.lg, vertical: 14)
+            : const EdgeInsets.all(AelSpacing.lg),
         trailing: AelChip(
           label: next.type == ExamType.finalExam ? '期末' : '期中',
           tone: inProgress ? AelChipTone.error : AelChipTone.warning,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                AelIconBadge(
-                  icon: AelIcons.award,
-                  style: AelIconBadgeStyle.cookie,
-                  backgroundColor: inProgress
-                      ? colors.errorContainer
-                      : colors.warningContainer,
-                  iconColor: inProgress
-                      ? colors.onErrorContainer
-                      : colors.onWarningContainer,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        next.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: colors.textPrimary,
-                          fontSize: 16.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        countdownText(next, at),
-                        style: TextStyle(
-                          color: accent,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: AelSpacing.md),
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    child: AelStatTile(
-                      icon: AelIcons.location,
-                      iconColor: accent,
-                      label: '考场',
-                      value: next.location?.isNotEmpty == true
-                          ? next.location!
-                          : '待公布',
-                      valueFontSize: 15,
-                      valueMaxLines: 2,
-                      subtitle: next.chineseTime,
-                    ),
-                  ),
-                  const SizedBox(width: AelSpacing.sm),
-                  Expanded(
-                    child: AelStatTile(
-                      icon: AelIcons.exam,
-                      iconColor: accent,
-                      label: '座位号',
-                      value: next.seat?.isNotEmpty == true ? next.seat! : '未分配',
-                      valueFontSize: 18,
-                      subtitle: '携带证件与文具',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (others.isNotEmpty) ...[
-              const SizedBox(height: AelSpacing.md),
-              for (int i = 0; i < others.length; i++) ...[
-                if (i > 0) const SizedBox(height: 6),
-                AelListRow(
-                  title: others[i].name,
-                  trailing: Text(
-                    others[i].chineseDate,
-                    style: TextStyle(
-                      color: colors.textSecondary,
-                      fontSize: 12.5,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                  showChevron: false,
-                ),
-              ],
-            ],
-          ],
-        ),
+        child: body,
       ),
     );
   }

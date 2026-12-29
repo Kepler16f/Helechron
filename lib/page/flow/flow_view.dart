@@ -482,121 +482,158 @@ class _FlowPageState extends State<FlowPage> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final isWide = AelResponsive.isWideBody(constraints.maxWidth);
+            final maxWidth = isWide
+                ? AelBreakpointSpec.maxWideContentWidth
+                : AelBreakpointSpec.maxDetailWidth;
+            final bottomPad = MediaQuery.paddingOf(context).bottom + 20;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 AelConstrainedWidth(
-                  maxWidth: AelBreakpointSpec.maxWideContentWidth,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      AelLargeTitleBar(
-                        title: '接下来',
-                        actions: [
-                          AelCircleIconButton(
-                            icon: AelIcons.refresh,
-                            tooltip: '开始规划',
-                            onPressed: () async {
-                              await newFlowList(context);
-                              _flowController.flowList.refresh();
-                            },
-                          ),
-                        ],
+                  maxWidth: maxWidth,
+                  child: AelLargeTitleBar(
+                    title: '接下来',
+                    actions: [
+                      AelCircleIconButton(
+                        icon: AelIcons.refresh,
+                        tooltip: '开始规划',
+                        onPressed: () async {
+                          await newFlowList(context);
+                          _flowController.flowList.refresh();
+                        },
                       ),
-                      ExamWeekBanner(now: _flowController.timeNow),
                     ],
                   ),
                 ),
                 Expanded(
-                  child: Obx(() {
-                    final list = _flowController.flowList;
-                    if (list.isEmpty) {
-                      return SingleChildScrollView(
-                        padding: EdgeInsets.fromLTRB(
-                          AelSpacing.pageHorizontal,
-                          AelSpacing.xl,
-                          AelSpacing.pageHorizontal,
-                          MediaQuery.paddingOf(context).bottom + 20,
-                        ),
+                  child: CustomScrollView(
+                    slivers: [
+                      SliverToBoxAdapter(
                         child: AelConstrainedWidth(
-                          maxWidth: 520,
-                          child: AelEmptyState(
-                            icon: AelIcons.sparkles,
-                            title: '今日无事可做',
-                            subtitle: '当前没有即将进行的课程或待办安排',
-                            actionLabel: '开始规划',
-                            onAction: () async {
-                              await newFlowList(context);
-                              _flowController.flowList.refresh();
-                            },
-                          ),
+                          maxWidth: maxWidth,
+                          child: ExamWeekBanner(now: _flowController.timeNow),
                         ),
-                      );
-                    }
+                      ),
+                      Obx(() {
+                        final list = _flowController.flowList;
+                        if (list.isEmpty) {
+                          return SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                AelSpacing.pageHorizontal,
+                                AelSpacing.xl,
+                                AelSpacing.pageHorizontal,
+                                bottomPad,
+                              ),
+                              child: AelConstrainedWidth(
+                                maxWidth: 520,
+                                child: AelEmptyState(
+                                  icon: AelIcons.sparkles,
+                                  title: '今日无事可做',
+                                  subtitle: '当前没有即将进行的课程或待办安排',
+                                  actionLabel: '开始规划',
+                                  onAction: () async {
+                                    await newFlowList(context);
+                                    _flowController.flowList.refresh();
+                                  },
+                                ),
+                              ),
+                            ),
+                          );
+                        }
 
-                    final hero = list.first;
-                    final heroTitle = hero.hasStarted ? '正在进行' : '即将开始';
-                    final activeExtras = <Period>[];
-                    final upcoming = <Period>[];
-                    for (int i = 1; i < list.length; i++) {
-                      if (list[i].hasStarted) {
-                        activeExtras.add(list[i]);
-                      } else {
-                        upcoming.add(list[i]);
-                      }
-                    }
+                        final hero = list.first;
+                        final heroTitle = hero.hasStarted ? '正在进行' : '即将开始';
+                        final activeExtras = <Period>[];
+                        final upcoming = <Period>[];
+                        for (int i = 1; i < list.length; i++) {
+                          if (list[i].hasStarted) {
+                            activeExtras.add(list[i]);
+                          } else {
+                            upcoming.add(list[i]);
+                          }
+                        }
 
-                    if (isWide) {
-                      return AelConstrainedWidth(
-                        maxWidth: AelBreakpointSpec.maxWideContentWidth,
-                        child: AelTwoPane(
-                          masterFraction: 0.46,
-                          minMasterWidth: 340,
-                          maxMasterWidth: 520,
-                          master: SingleChildScrollView(
+                        if (isWide) {
+                          final contentWidth = min(
+                            constraints.maxWidth,
+                            AelBreakpointSpec.maxWideContentWidth,
+                          );
+                          final masterWidth = (contentWidth * 0.46).clamp(
+                            340.0,
+                            520.0,
+                          );
+                          return SliverToBoxAdapter(
+                            child: AelConstrainedWidth(
+                              maxWidth: AelBreakpointSpec.maxWideContentWidth,
+                              child: Padding(
+                                padding: EdgeInsets.only(bottom: bottomPad),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SizedBox(
+                                      width: masterWidth,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(
+                                          left: AelSpacing.pageHorizontal,
+                                          right: AelSpacing.sm,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            _buildHeroPeriodCard(
+                                              context,
+                                              hero,
+                                              heroTitle,
+                                            ),
+                                            for (final p in activeExtras) ...[
+                                              const SizedBox(
+                                                height: AelSpacing.sectionGap,
+                                              ),
+                                              _buildHeroPeriodCard(
+                                                context,
+                                                p,
+                                                '同时进行',
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(
+                                          left: AelSpacing.sm,
+                                          right: AelSpacing.pageHorizontal,
+                                        ),
+                                        child: upcoming.isNotEmpty
+                                            ? _buildUpcomingSection(
+                                                context,
+                                                upcoming,
+                                              )
+                                            : const AelEmptyState(
+                                                icon: AelIcons.tabCalendar,
+                                                title: '今日后续已清',
+                                                subtitle: '当前之后暂无其他日程与规划安排',
+                                              ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+
+                        return SliverToBoxAdapter(
+                          child: Padding(
                             padding: EdgeInsets.fromLTRB(
                               AelSpacing.pageHorizontal,
                               0,
                               AelSpacing.pageHorizontal,
-                              MediaQuery.paddingOf(context).bottom + 20,
+                              bottomPad,
                             ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _buildHeroPeriodCard(context, hero, heroTitle),
-                                for (final p in activeExtras) ...[
-                                  const SizedBox(height: AelSpacing.sectionGap),
-                                  _buildHeroPeriodCard(context, p, '同时进行'),
-                                ],
-                              ],
-                            ),
-                          ),
-                          detail: SingleChildScrollView(
-                            padding: EdgeInsets.fromLTRB(
-                              AelSpacing.pageHorizontal,
-                              0,
-                              AelSpacing.pageHorizontal,
-                              MediaQuery.paddingOf(context).bottom + 20,
-                            ),
-                            child: upcoming.isNotEmpty
-                                ? _buildUpcomingSection(context, upcoming)
-                                : const AelEmptyState(
-                                    icon: AelIcons.tabCalendar,
-                                    title: '今日后续已清',
-                                    subtitle: '当前之后暂无其他日程与规划安排',
-                                  ),
-                          ),
-                        ),
-                      );
-                    }
-
-                    return CustomScrollView(
-                      slivers: [
-                        SliverPadding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AelSpacing.pageHorizontal,
-                          ),
-                          sliver: SliverToBoxAdapter(
                             child: AelConstrainedWidth(
                               maxWidth: AelBreakpointSpec.maxDetailWidth,
                               child: Column(
@@ -623,15 +660,10 @@ class _FlowPageState extends State<FlowPage> {
                               ),
                             ),
                           ),
-                        ),
-                        SliverToBoxAdapter(
-                          child: SizedBox(
-                            height: MediaQuery.paddingOf(context).bottom + 20,
-                          ),
-                        ),
-                      ],
-                    );
-                  }),
+                        );
+                      }),
+                    ],
+                  ),
                 ),
               ],
             );

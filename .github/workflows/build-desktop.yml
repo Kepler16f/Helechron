@@ -18,15 +18,16 @@ on:
         default: false
         type: boolean
       macos_runner:
-        description: "macOS runner 标签（遇 arm64 拥塞时可切换 Intel 池）"
+        description: "macOS runner 标签（参考 PiliPlus 默认 macos-26；拥塞时可切换其他池）"
         required: false
-        default: macos-latest
+        default: macos-26
         type: choice
         options:
-          - macos-latest
-          - macos-15-intel
+          - macos-26
           - macos-26-intel
           - macos-15
+          - macos-15-intel
+          - macos-latest
 
 jobs:
   windows-arm64:
@@ -169,7 +170,7 @@ jobs:
   macos-universal:
     name: macOS Universal (x64 + arm64)
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.build_all_desktop == true || inputs.macos_only == true) }}
-    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-26' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -194,14 +195,23 @@ jobs:
           echo "version=${VERSION:-dev}" >> "$GITHUB_OUTPUT"
 
       - name: Build macOS Universal Release
-        run: flutter build macos --release
+        run: flutter build macos --release --no-pub
         timeout-minutes: 60
 
       - name: Package DMG
         run: |
           VERSION="${{ steps.get_version.outputs.version }}"
+          APP_PATH="build/macos/Build/Products/Release/Helechron.app"
+          if [ ! -d "$APP_PATH" ]; then
+            APP_PATH="$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)"
+          fi
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "::error::No .app bundle found under build/macos/Build/Products/Release"
+            ls -la build/macos/Build/Products/Release || true
+            exit 1
+          fi
           mkdir -p build/dist build/dmg_root
-          cp -R build/macos/Build/Products/Release/Helechron.app build/dmg_root/
+          cp -R "$APP_PATH" build/dmg_root/
           ln -s /Applications build/dmg_root/Applications
           hdiutil create -volname "Helechron" -srcfolder build/dmg_root -ov -format UDZO "build/dist/Helechron_${VERSION}_macos_universal.dmg"
           ls -lh build/dist
