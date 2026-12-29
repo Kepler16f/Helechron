@@ -1,0 +1,90 @@
+# Codemagic CI 配置：用于绕开 GitHub 托管 macOS runner 队列拥塞，
+# 在 Apple Silicon (mac_mini_m2) 上手动构建 macOS DMG 与未签名 iOS IPA。
+#
+# 说明：
+# - 故意不配置 `triggering`，避免每次 push 自动消耗个人免费版 250 分钟/月 macOS 额度；
+#   需要发包时直接在 Codemagic 控制台点击 "Start new build" 选择对应 workflow 即可。
+# - 不包含自动发布 GitHub Release 步骤，符合「未经确认不发 Release」规范。
+
+workflows:
+  macos-universal:
+    name: Helechron macOS Universal DMG
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      flutter: "3.47.9"
+      xcode: latest
+      cocoapods: default
+    cache:
+      cache_paths:
+        - $HOME/.pub-cache
+    scripts:
+      - name: Enable macOS desktop
+        script: flutter config --enable-macos-desktop
+      - name: Get Flutter dependencies
+        script: flutter pub get
+      - name: Resolve version
+        script: |
+          VERSION="$(grep "displayVersion =>" lib/worker/fuse.dart | sed "s/.*'\(.*\)'.*/\1/")"
+          echo "APP_VERSION=${VERSION:-dev}" >> "$CM_ENV"
+          echo "Resolved version: ${VERSION:-dev}"
+      - name: Build macOS Universal Release
+        script: flutter build macos --release --no-pub
+      - name: Package DMG
+        script: |
+          APP_PATH="build/macos/Build/Products/Release/Helechron.app"
+          if [ ! -d "$APP_PATH" ]; then
+            APP_PATH="$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n 1)"
+          fi
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "Error: No .app bundle found under build/macos/Build/Products/Release"
+            ls -la build/macos/Build/Products/Release || true
+            exit 1
+          fi
+          rm -rf build/dist build/dmg_root
+          mkdir -p build/dist build/dmg_root
+          cp -R "$APP_PATH" build/dmg_root/
+          ln -s /Applications build/dmg_root/Applications
+          hdiutil create -volname "Helechron" -srcfolder build/dmg_root -ov -format UDZO \
+            "build/dist/Helechron_${APP_VERSION}_macos_universal.dmg"
+          ls -lh build/dist
+    artifacts:
+      - build/dist/Helechron_*_macos_universal.dmg
+
+  ios-unsigned:
+    name: Helechron iOS Unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      flutter: "3.47.9"
+      xcode: latest
+      cocoapods: default
+    cache:
+      cache_paths:
+        - $HOME/.pub-cache
+    scripts:
+      - name: Get Flutter dependencies
+        script: flutter pub get
+      - name: Resolve version
+        script: |
+          VERSION="$(grep "displayVersion =>" lib/worker/fuse.dart | sed "s/.*'\(.*\)'.*/\1/")"
+          echo "APP_VERSION=${VERSION:-dev}" >> "$CM_ENV"
+          echo "Resolved version: ${VERSION:-dev}"
+      - name: Build iOS (no codesign)
+        script: flutter build ios --release --no-codesign --no-pub
+      - name: Package unsigned IPA
+        script: |
+          rm -rf build/dist
+          mkdir -p build/dist/Payload
+          cp -R build/ios/iphoneos/Runner.app build/dist/Payload/
+          # 参考 PiliPlus：对嵌入框架做 ad-hoc 签名以提升 AltSign / 侧载兼容性
+          if [ -d "build/dist/Payload/Runner.app/Frameworks" ]; then
+            find build/dist/Payload/Runner.app/Frameworks -type d -name "*.framework" \
+              -exec codesign --force --sign - --preserve-metadata=identifier,entitlements {} \;
+          fi
+          cd build/dist
+          zip -qr "Helechron_${APP_VERSION}_ios_unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh
+    artifacts:
+      - build/dist/Helechron_*_ios_unsigned.ipa
